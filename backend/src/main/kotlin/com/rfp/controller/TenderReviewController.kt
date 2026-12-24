@@ -11,12 +11,10 @@ import com.rfp.repository.TenderRepository
 import com.rfp.service.catalog.DocumentStore
 import com.rfp.service.catalog.SourceCropRenderer
 import com.rfp.service.tender.*
-import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.Authentication
 import org.springframework.web.bind.annotation.*
-import org.springframework.web.server.ResponseStatusException
 import java.math.BigDecimal
 
 data class ReviewLineDto(
@@ -72,7 +70,7 @@ class TenderReviewController(
 
     @GetMapping
     fun queue(@PathVariable id: Long, auth: Authentication): TenderReviewDto {
-        val tender = owned(id, auth)
+        val tender = tenderRepo.ownedBy(id, auth)
         return TenderReviewDto(
             tenderId = id, filename = tender.filename, status = tender.status,
             lines = lineRepo.findByTenderId(id).map { dto(it, tender) },
@@ -84,26 +82,26 @@ class TenderReviewController(
 
     @PostMapping("/accept")
     fun accept(@PathVariable id: Long, @RequestBody request: AcceptRequest, auth: Authentication): Map<String, Int> =
-        mapOf("accepted" to reviewService.accept(owned(id, auth), request.lineIds.toSet(), userId(auth)))
+        mapOf("accepted" to reviewService.accept(tenderRepo.ownedBy(id, auth), request.lineIds.toSet(), auth.userId()))
 
     @PatchMapping("/{lineId}")
     fun edit(@PathVariable id: Long, @PathVariable lineId: Long, @RequestBody edit: LineEdit, auth: Authentication): ReviewLineDto =
-        owned(id, auth).let { dto(reviewService.edit(it, lineId, edit, userId(auth)), it) }
+        tenderRepo.ownedBy(id, auth).let { dto(reviewService.edit(it, lineId, edit, auth.userId()), it) }
 
     @PostMapping("/{lineId}/split")
     fun split(@PathVariable id: Long, @PathVariable lineId: Long, auth: Authentication): Map<String, Int> =
-        mapOf("added" to reviewService.split(owned(id, auth), lineId, userId(auth)).size)
+        mapOf("added" to reviewService.split(tenderRepo.ownedBy(id, auth), lineId, auth.userId()).size)
 
     @DeleteMapping("/{lineId}")
     fun dismiss(@PathVariable id: Long, @PathVariable lineId: Long, auth: Authentication): ResponseEntity<Void> {
-        reviewService.dismiss(owned(id, auth), lineId)
+        reviewService.dismiss(tenderRepo.ownedBy(id, auth), lineId)
         return ResponseEntity.noContent().build()
     }
 
     /** 404 rather than a blank picture when there is nothing to show; see CatalogReviewController.crop. */
     @GetMapping("/{lineId}/crop", produces = [MediaType.IMAGE_PNG_VALUE])
     fun crop(@PathVariable id: Long, @PathVariable lineId: Long, auth: Authentication): ResponseEntity<ByteArray> {
-        val tender = owned(id, auth)
+        val tender = tenderRepo.ownedBy(id, auth)
         val line = lineRepo.findById(lineId).orElse(null)?.takeIf { it.tender.id == id }
         val png = line?.takeIf { hasPage(it) }?.let { tender.documentId }?.let(documentStore::bytesOf)?.let { cropRenderer.crop(it, withSurroundings(line.sourceAnchor)) }
             ?: return ResponseEntity.notFound().build()
@@ -112,15 +110,6 @@ class TenderReviewController(
 
     @ExceptionHandler(ReviewConflictException::class)
     fun conflict(e: ReviewConflictException): ResponseEntity<Map<String, String?>> = ResponseEntity.status(409).body(mapOf("error" to e.message))
-
-    private fun userId(auth: Authentication): Long = auth.name.toLongOrNull() ?: throw ResponseStatusException(HttpStatus.UNAUTHORIZED)
-
-    private fun owned(id: Long, auth: Authentication): Tender {
-        val user = userId(auth)
-        val tender = tenderRepo.findById(id).orElseThrow { NoSuchElementException("Tender $id not found") }
-        if (tender.userId != user) throw ResponseStatusException(HttpStatus.FORBIDDEN)
-        return tender
-    }
 
     private fun hasPage(line: TenderLine) = line.sourceAnchor?.let(mapper::readTree)?.has("page") == true
 

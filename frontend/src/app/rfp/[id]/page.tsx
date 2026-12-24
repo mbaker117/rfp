@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState, useCallback } from 'react';
+import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { ReportTable } from '@/src/components/ReportTable';
 import { ProposalPanel } from '@/src/components/ProposalPanel';
@@ -158,6 +159,25 @@ export default function ReportPage() {
           </span>
         </div>
 
+        {report.extraction?.error && (
+          <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-md px-4 py-3">
+            Reading the tender failed: {report.extraction.error}
+          </p>
+        )}
+
+        {((report.reviewCount ?? 0) > 0 || (report.extraction?.issues?.length ?? 0) > 0) && (
+          <div className="flex items-center gap-4 text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-4 py-3">
+            <span>
+              {(report.reviewCount ?? 0) > 0
+                ? `${report.reviewCount} of ${report.lineCount} lines need a check before you rely on this report.`
+                : 'There are findings about this document to look at.'}
+            </span>
+            <Link href={`/rfp/${id}/review`} className="ml-auto shrink-0 font-medium text-indigo-700 hover:underline">
+              Review the lines
+            </Link>
+          </div>
+        )}
+
         {report.status === 'done' && (
           <div className="space-y-4">
             {proposals.length === 0 ? (
@@ -170,6 +190,14 @@ export default function ReportPage() {
               </button>
             ) : (
               <div className="space-y-4">
+                <button
+                  onClick={handleGenerateProposals}
+                  disabled={generatingProposals}
+                  title="Replaces the proposals below, including products you chose by hand"
+                  className="text-xs text-indigo-700 hover:underline disabled:opacity-40"
+                >
+                  {generatingProposals ? 'Generating proposals…' : 'Generate the proposals again'}
+                </button>
                 <ProposalPanel proposals={proposals} onSelect={setActiveProposal} />
                 {activeProposal && (
                   <div className="space-y-2">

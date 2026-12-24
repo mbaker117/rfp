@@ -51,6 +51,13 @@ open class MatchingEngineService(
         lines.forEach { line -> matchLine(line, supplierIds) }
     }
 
+    /** Matches single lines again after a person changed them, leaving every other line's result alone. */
+    @Transactional
+    open fun rematch(tenderId: Long, lines: List<TenderLine>) {
+        val supplierIds = tenderSupplierRepo.findSupplierIdsByTenderId(tenderId)
+        lines.forEach { matchLine(it, supplierIds) }
+    }
+
     private fun matchLine(line: TenderLine, supplierIds: List<Long>) {
         // Stage 1: exact name match, then exact MPN match (short-circuit: MPN only if name misses)
         val exactByName = line.description?.let {

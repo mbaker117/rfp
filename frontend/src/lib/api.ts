@@ -1,4 +1,4 @@
-import type { Supplier, RfpReport, AdminUser, AdminProduct, AdminTender, PageResult, IngestRecord, SelectedProduct, ProposalAlternative, ProposalLine, Proposal, ProductSearchResult, CrawlRunSummary, CrawlRunDetail, TenderSummary, ReviewQueue } from './types';
+import type { Supplier, RfpReport, AdminUser, AdminProduct, AdminTender, PageResult, IngestRecord, SelectedProduct, ProposalAlternative, ProposalLine, Proposal, ProductSearchResult, CrawlRunSummary, CrawlRunDetail, TenderSummary, ReviewQueue, TenderReview, ReviewLine, LineEdit } from './types';
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
 
@@ -116,6 +116,35 @@ export const api = {
       headers: authHeaders(token),
     });
     return json<RfpReport>(res);
+  },
+
+  // §5.1 E6: the owner settles flagged tender lines. What they enter outranks what was read.
+  tenderReview: {
+    async get(rfpId: number, token: string): Promise<TenderReview> {
+      return json<TenderReview>(await fetch(`${BASE}/rfp/${rfpId}/review`, { headers: authHeaders(token) }));
+    },
+    async accept(rfpId: number, lineIds: number[], token: string): Promise<{ accepted: number }> {
+      return json(await fetch(`${BASE}/rfp/${rfpId}/review/accept`, {
+        method: 'POST', headers: authHeaders(token), body: JSON.stringify({ lineIds }),
+      }));
+    },
+    async edit(rfpId: number, lineId: number, edit: LineEdit, token: string): Promise<ReviewLine> {
+      return json<ReviewLine>(await fetch(`${BASE}/rfp/${rfpId}/review/${lineId}`, {
+        method: 'PATCH', headers: authHeaders(token), body: JSON.stringify(edit),
+      }));
+    },
+    async split(rfpId: number, lineId: number, token: string): Promise<{ added: number }> {
+      return json(await fetch(`${BASE}/rfp/${rfpId}/review/${lineId}/split`, { method: 'POST', headers: authHeaders(token) }));
+    },
+    async dismiss(rfpId: number, lineId: number, token: string): Promise<void> {
+      const res = await fetch(`${BASE}/rfp/${rfpId}/review/${lineId}`, { method: 'DELETE', headers: authHeaders(token) });
+      if (!res.ok) throw await apiError(res);
+    },
+    /** Fetched with the token: an <img src> request carries no Authorization header. Null when there is no crop. */
+    async crop(rfpId: number, lineId: number, token: string): Promise<Blob | null> {
+      const res = await fetch(`${BASE}/rfp/${rfpId}/review/${lineId}/crop`, { headers: { Authorization: `Bearer ${token}` } });
+      return res.ok ? res.blob() : null;
+    },
   },
 
   proposals: {

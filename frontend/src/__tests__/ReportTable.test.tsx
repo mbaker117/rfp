@@ -97,3 +97,9 @@ test('parses attributeVerdicts and alternatives delivered as JSON strings', () =
   expect(screen.getByText('bandwidth')).toBeInTheDocument();
   expect(screen.getByText(/Osc Lite 200/)).toBeInTheDocument();
 });
+
+it('marks a line whose requirement still needs a check', () => {
+  render(<ReportTable items={[{ ...items[0], lineNo: '3.1', needsReview: true }]} />);
+  expect(screen.getByText('3.1')).toBeInTheDocument();
+  expect(screen.getByText('needs review')).toBeInTheDocument();
+});

@@ -82,4 +82,14 @@ class SourceCropRendererTest {
         // PNG magic, so the endpoint's declared content type is not a lie.
         assertThat(png!!.take(4)).containsExactly(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte())
     }
+
+    @Test
+    fun `an enormous page is drawn at a size that fits in memory`() {
+        val pdf = org.apache.pdfbox.pdmodel.PDDocument().use { document ->
+            document.addPage(org.apache.pdfbox.pdmodel.PDPage(org.apache.pdfbox.pdmodel.common.PDRectangle(200_000f, 100_000f)))
+            java.io.ByteArrayOutputStream().also { document.save(it) }.toByteArray()
+        }
+        val image = javax.imageio.ImageIO.read(java.io.ByteArrayInputStream(SourceCropRenderer().crop(pdf, """{"page":1}""")!!))
+        assertThat(maxOf(image.width, image.height)).isLessThanOrEqualTo(3_601)
+    }
 }

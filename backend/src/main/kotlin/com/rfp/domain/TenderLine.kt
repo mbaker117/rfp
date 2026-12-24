@@ -39,6 +39,9 @@ data class TenderLine(
     val needsReview: Boolean = false,
     @Column(columnDefinition = "text[]")
     val reviewReasons: Array<String> = emptyArray(),
+    val reviewedAt: java.time.Instant? = null,
+    /** The app_user who settled the line. */
+    val reviewedBy: Long? = null,
 ) {
     override fun equals(other: Any?) = other is TenderLine && id == other.id && (id != 0L || this === other)
     override fun hashCode() = id.hashCode()

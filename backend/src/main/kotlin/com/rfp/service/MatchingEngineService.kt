@@ -31,7 +31,9 @@ enum class MatchReason {
     /** The line states nothing that could be checked. */
     NOTHING_TO_CHECK,
     /** The tender names this product, and it differs from what the tender asks of it. */
-    NAMED_PRODUCT_DEVIATES;
+    NAMED_PRODUCT_DEVIATES,
+    /** Products comply on paper, but the model that compared them would stand behind none. */
+    NO_CONFIDENT_CHOICE;
 
     val code: String get() = name.lowercase()
 }
@@ -52,6 +54,8 @@ open class MatchingEngineService(
     private val index: MatchIndex,
     private val filter: HardFilter,
     private val retriever: ProductRetriever,
+    private val reranker: Reranker,
+    private val llmService: LlmService,
 ) {
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
 
@@ -80,10 +84,39 @@ open class MatchingEngineService(
 
     private fun matchLines(tender: Tender, lines: List<TenderLine>, supplierIds: List<Long>) {
         index.refresh(tender.tenantId, supplierIds, lines.mapNotNull { it.productClass?.id }.distinct())
-        lines.forEach { line ->
-            val outcome = outcomeFor(line, Scope(tender.tenantId, supplierIds, listOfNotNull(line.productClass?.id)))
-            save(line, outcome)
+        // Tagged with the tender, so that its budget covers matching as well as reading (§5.3).
+        llmService.withTender(tender.id, tender.budgetUsd) {
+            val outcomes = lines.map { it to outcomeFor(it, Scope(tender.tenantId, supplierIds, listOfNotNull(it.productClass?.id))) }
+            val orders = reranker.rerank(outcomes.mapNotNull { (line, outcome) -> cards(line, outcome) })
+            outcomes.forEach { (line, outcome) -> save(line, reordered(outcome, orders[line.id])) }
         }
+    }
+
+    /** Only products on the same rung are compared: no sentence can lift one that fails more above one that fails less. */
+    private fun cards(line: TenderLine, outcome: Outcome): RerankRequest? {
+        val peers = outcome.peers.take(Reranker.CARDS)
+        if (peers.size < 2) return null
+        val products = productRepo.findAllById(peers.map { it.productId }).associateBy { it.id }
+        val specs = index.values(products.keys)
+        return RerankRequest(line.id, searchText(line), peers.mapNotNull { peer ->
+            products[peer.productId]?.let { Card(it.id, specs[it.id]?.get("brand"), it.mpn, it.name, specs[it.id].orEmpty() - NOT_ON_CARDS, peer.relaxations) }
+        })
+    }
+
+    private fun reordered(outcome: Outcome, order: RerankResult?): Outcome {
+        if (order == null) return outcome
+        val place = order.order.withIndex().associate { (i, id) -> id to i }
+        val peers = outcome.peers.sortedBy { place[it.productId] ?: Int.MAX_VALUE }
+        val best = peers.first()
+        val ids = peers.map { it.productId }.toSet()
+        return outcome.copy(
+            best = best,
+            status = if (order.abstained) PARTIAL else outcome.status,
+            reason = if (order.abstained) MatchReason.NO_CONFIDENT_CHOICE else outcome.reason,
+            alternatives = (peers.drop(1) + outcome.alternatives.filter { it.productId !in ids }).take(MAX_ALTERNATIVES),
+            explanation = order.reasons[best.productId],
+            rerankFailed = order.failed,
+        )
     }
 
     /** What was decided for a line, before it is written down. */
@@ -94,6 +127,10 @@ open class MatchingEngineService(
         val alternatives: List<Candidate> = emptyList(),
         val requirements: List<Requirement> = emptyList(),
         val named: Boolean = false,
+        /** [best] and every product as good as it on paper, in retrieval order. */
+        val peers: List<Candidate> = emptyList(),
+        val explanation: String? = null,
+        val rerankFailed: Boolean = false,
     )
 
     private fun outcomeFor(line: TenderLine, scope: Scope): Outcome {
@@ -120,7 +157,7 @@ open class MatchingEngineService(
                     requirements.isEmpty() -> MatchReason.NOTHING_TO_CHECK
                     else -> null
                 }
-                Outcome(best, if (reason == null) MATCHED else PARTIAL, reason, others, requirements)
+                Outcome(best, if (reason == null) MATCHED else PARTIAL, reason, others, requirements, peers = chosen)
             }
         }
     }
@@ -191,6 +228,8 @@ open class MatchingEngineService(
             status = outcome.status,
             reason = outcome.reason?.code,
             relaxations = outcome.best?.relaxations.orEmpty().toTypedArray(),
+            explanation = outcome.explanation,
+            rerankFailed = outcome.rerankFailed,
             alternatives = mapper.writeValueAsString(outcome.alternatives.mapNotNull { alt ->
                 val product = products[alt.productId] ?: return@mapNotNull null
                 val price = prices[alt.productId]
@@ -217,5 +256,7 @@ open class MatchingEngineService(
         const val PARTIAL = "partial"
         const val NOT_FOUND = "not_found"
         const val MAX_ALTERNATIVES = 5
+        /** The first two are on the card already; the others are long and say nothing about fit. No price is stored here. */
+        val NOT_ON_CARDS = setOf("brand", "mpn", "item_no", "description", "manualLink", "price", "currency")
     }
 }

@@ -4,8 +4,13 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.rfp.domain.*
 import com.rfp.repository.*
+import com.rfp.service.LlmException
+import com.rfp.service.LlmResponse
+import com.rfp.service.LlmService
 import com.rfp.service.MatchingEngineService
 import com.rfp.service.embedding.EmbeddingClient
+import io.mockk.every
+import io.mockk.mockk
 import jakarta.persistence.EntityManager
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
@@ -31,7 +36,15 @@ class MatchingDbTest(
     private lateinit var mccb: ProductClass
     private lateinit var tender: Tender
     private val index by lazy { MatchIndex(jdbc) }
-    private val engine by lazy { MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, index, HardFilter(jdbc), ProductRetriever(jdbc, embeddings)) }
+    private val engine by lazy { MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, index, HardFilter(jdbc), ProductRetriever(jdbc, embeddings), Reranker(llm), llm) }
+
+    /** Answers a rerank prompt; by default it fails, which leaves the order alone. */
+    private var model: (String) -> String = { throw LlmException("no model") }
+    private val asked = mutableListOf<String>()
+    private val llm = mockk<LlmService> {
+        every { withTender(any(), any(), any<() -> Unit>()) } answers { thirdArg<() -> Unit>()() }
+        every { rerankProducts(any(), any()) } answers { asked += secondArg<String>(); LlmResponse(model(secondArg()), false) }
+    }
 
     /** Off unless a test sets [meaning]. */
     private var meaning: ((String) -> FloatArray)? = null
@@ -254,6 +267,70 @@ class MatchingDbTest(
     fun `fusion rewards agreement between the rankings`() {
         val fused = ProductRetriever.fuse(listOf(listOf(1L, 2L, 3L), listOf(4L, 2L, 5L)))
         assertThat(fused.maxBy { it.value }.key).isEqualTo(2L)
+    }
+
+    // ------------------------------------------------------- choosing among equals (M3)
+
+    private fun three(): List<Product> = listOf("alpha breaker", "beta breaker", "gamma breaker").map { product(it, "poles" to 4) }
+
+    private fun ranking(vararg ids: Long, abstain: Boolean = false) =
+        """{"lines":[{"line":1,"ranking":[${ids.joinToString { """{"id":$it,"reason":"fits because of its poles"}""" }}],"abstain":$abstain}]}"""
+
+    @Test
+    fun `the model orders products that comply, and its sentence is kept for display`() {
+        val (alpha, _, gamma) = three()
+        model = { ranking(gamma.id, alpha.id) }
+        val result = match("poles" to 4, description = "breaker")
+        assertThat(result.product?.id).isEqualTo(gamma.id)
+        assertThat(result.others().first()["productId"].asLong()).isEqualTo(alpha.id)
+        assertThat(result.status to result.explanation).isEqualTo("matched" to "fits because of its poles")
+    }
+
+    @Test
+    fun `a product that was not offered is refused, asked about once more, and never appears`() {
+        val offered = three().map { it.id }
+        val outside = product("wrong poles", "poles" to 3)
+        model = { ranking(outside.id, 999_999_999L) }
+        val result = match("poles" to 4, description = "breaker")
+        assertThat(asked).hasSize(2)
+        assertThat(asked[1]).contains("could not be used")
+        assertThat(result.product?.id).isIn(offered)
+        assertThat(result.rerankFailed).isTrue()
+        assertThat(result.explanation).isNull()
+        assertThat(result.status).describedAs("it complies whoever ordered it").isEqualTo("matched")
+    }
+
+    @Test
+    fun `a second, proper answer is used`() {
+        val (_, beta, _) = three()
+        model = { if (asked.size == 1) "Sure! Here you go" else ranking(beta.id) }
+        assertThat(match("poles" to 4, description = "breaker").let { it.product?.id to it.rerankFailed }).isEqualTo(beta.id to false)
+    }
+
+    @Test
+    fun `when the model would stand behind none, a person decides`() {
+        three()
+        model = { ranking(abstain = true) }
+        assertThat(match("poles" to 4, description = "breaker").let { it.status to it.reason }).isEqualTo("partial" to "no_confident_choice")
+    }
+
+    @Test
+    fun `the model cannot lift a product over one that fails less, and sees no price`() {
+        val right = product("dull", "poles" to 4, "mounting" to "din rail", "price" to 12.5)
+        val other = product("splendid", "poles" to 4, "mounting" to "din rail")
+        val lesser = product("splendid breaker", "poles" to 4)
+        prices.save(ProductPrice(productId = right.id, price = BigDecimal("77.35"), currency = "JOD"))
+        model = { ranking(lesser.id) }
+        val result = match("poles" to 4, "mounting" to "din rail", description = "splendid breaker din")
+        assertThat(result.product?.id).isIn(right.id, other.id)
+        assertThat(asked.joinToString()).doesNotContain("77.35", "12.5", "price", lesser.id.toString() + " |")
+    }
+
+    @Test
+    fun `one candidate needs no model`() {
+        product("only", "poles" to 4)
+        assertThat(match("poles" to 4).status).isEqualTo("matched")
+        assertThat(asked).isEmpty()
     }
 
     // -------------------------------------------------------------------- the index

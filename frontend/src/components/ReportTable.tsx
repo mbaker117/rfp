@@ -22,6 +22,7 @@ const REASONS: Record<string, string> = {
   class_uncertain: 'Kind of product unclear',
   nothing_to_check: 'No requirements to check',
   named_product_deviates: 'The named product differs',
+  no_confident_choice: 'No clear best product',
 };
 
 function reasonText(item: MatchResultItem): string | null {
@@ -63,6 +64,7 @@ function ExpandedRow({ item }: { item: MatchResultItem }) {
   return (
     <tr>
       <td colSpan={7} className="bg-slate-50 px-6 py-4 border-b border-slate-200">
+        {item.explanation && <p className="mb-3 text-sm text-slate-700" dir="auto">{item.explanation}</p>}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {verdicts.length > 0 && (
             <div>

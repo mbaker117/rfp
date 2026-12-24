@@ -253,12 +253,12 @@ class LlmServiceTest {
     fun `defineClass returns attribute defs with match ops`() {
         val llmClient = mockk<LlmClient>()
         val service = LlmService(llmClient)
-        every { llmClient.call(any(), any()) } returns """
+        every { llmClient.callDetailed(any(), any()) } returns LlmResponse(truncated = false, text = """
             {"className":"Multimeter","attributeDefs":[
               {"name":"max_voltage","label":"Max Voltage","datatype":"numeric",
                "matchOp":"gte","canonicalUnit":"V","allowedValues":[]}
             ]}
-        """.trimIndent()
+        """.trimIndent())
 
         val result = service.defineClass("Multimeter", listOf("Fluke 179 1000V"))
         assertThat(result.className).isEqualTo("Multimeter")
@@ -269,10 +269,10 @@ class LlmServiceTest {
     fun `parseTenderLines returns lines with attributes`() {
         val llmClient = mockk<LlmClient>()
         val service = LlmService(llmClient)
-        every { llmClient.call(any(), any()) } returns """
+        every { llmClient.callDetailed(any(), any()) } returns LlmResponse(truncated = false, text = """
             {"lines":[{"className":"Multimeter","description":"True RMS multimeter 1000V",
               "qty":5,"qtyUnit":"pcs","attributes":{"max_voltage":1000,"has_trms":true}}]}
-        """.trimIndent()
+        """.trimIndent())
 
         val result = service.parseTenderLines("RFP text", emptyList())
         assertThat(result).hasSize(1)
@@ -284,7 +284,7 @@ class LlmServiceTest {
     fun `estimateAcceptance parses probability and reasoning`() {
         val llmClient = mockk<LlmClient>()
         val service = LlmService(llmClient)
-        every { llmClient.call(any(), any()) } returns """{"probability": 82, "reasoning": "Good spec compliance and competitive price."}"""
+        every { llmClient.callDetailed(any(), any()) } returns LlmResponse(truncated = false, text = """{"probability": 82, "reasoning": "Good spec compliance and competitive price."}""")
 
         val result = service.estimateAcceptance(
             lineDescription = "True RMS multimeter 1000V",

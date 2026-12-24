@@ -3,10 +3,26 @@ package com.rfp.service
 import com.fasterxml.jackson.databind.ObjectMapper
 
 /** [truncated] is true when the provider stopped because it hit the output token limit. */
-data class LlmResponse(val text: String, val truncated: Boolean)
+/**
+ * [inputTokens]/[outputTokens]/[cachedTokens] are what the provider reported, or null when it reported nothing —
+ * null means "unknown", never zero, so telemetry cannot quietly undercount spend.
+ */
+data class LlmResponse(
+    val text: String,
+    val truncated: Boolean,
+    val inputTokens: Int? = null,
+    val outputTokens: Int? = null,
+    val cachedTokens: Int? = null
+)
 
 interface LlmClient {
     fun call(systemPrompt: String, userMessage: String): String
+
+    /** For telemetry: which model answered, and which provider served it. */
+    fun modelId(): String = "unknown"
+
+    fun providerName(): String =
+        javaClass.simpleName.removeSuffix("LlmClient").removeSuffix("Compatible").lowercase().ifEmpty { "unknown" }
 
     fun callDetailed(systemPrompt: String, userMessage: String): LlmResponse =
         LlmResponse(call(systemPrompt, userMessage), truncated = false)

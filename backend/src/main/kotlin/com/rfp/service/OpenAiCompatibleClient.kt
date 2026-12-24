@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
  */
 open class OpenAiCompatibleClient(
     private val apiKey: String,
-    private val model: String,
+    private val model: String,   // exposed to telemetry via modelId()
     baseUrl: String,
     private val maxTokens: Int,
     /** Models that think by default spend the whole token budget reasoning and return no content. */
@@ -37,6 +37,8 @@ open class OpenAiCompatibleClient(
 
     @Volatile
     private var thinkingOff = thinkingOffByDefault
+
+    override fun modelId() = model
 
     override fun call(systemPrompt: String, userMessage: String): String = callDetailed(systemPrompt, userMessage).text
 
@@ -69,10 +71,20 @@ open class OpenAiCompatibleClient(
             .build()
         return client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw llmHttpError(response.code, response.body?.string(), mapper)
-            val choice = mapper.readTree(response.body!!.string())["choices"]?.get(0)
+            val json = mapper.readTree(response.body!!.string())
+            val choice = json["choices"]?.get(0)
             val text = choice?.get("message")?.get("content")?.asText()?.takeIf { it.isNotBlank() }
                 ?: throw LlmException("Empty LLM response")
-            LlmResponse(text, truncated = choice.get("finish_reason")?.asText() == "length")
+            val usage = json["usage"]
+            LlmResponse(
+                text,
+                truncated = choice.get("finish_reason")?.asText() == "length",
+                inputTokens = usage?.get("prompt_tokens")?.asInt(),
+                outputTokens = usage?.get("completion_tokens")?.asInt(),
+                // DeepSeek reports cache hits under its own name; OpenAI nests them in prompt_tokens_details.
+                cachedTokens = usage?.get("prompt_cache_hit_tokens")?.asInt()
+                    ?: usage?.get("prompt_tokens_details")?.get("cached_tokens")?.asInt()
+            )
         }
     }
 }

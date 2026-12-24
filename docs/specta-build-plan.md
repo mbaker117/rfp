@@ -109,6 +109,36 @@ So P1 is **built but ungated**. What it needs is not more code:
 1. A real T0 price list from the pilot principal, which §4.1 makes the thing that defines the SKU universe.
 2. A labelling session with the pilot's sales engineer — which §9 points out is *also* a discovery activity, not
    just a QA chore.
+
+### Where this stands (end of session, 2026-12-24)
+
+Two of the four items from the "build what's unbuilt in P1" list are done and merged; two are not started.
+
+**Done this session:** the A7 reviewer UI with its source crop (PR #24, which also had to add §4.2 **A1**
+document storage — the crop renders from the original file and nothing was keeping one), and Docling-based T3
+table parsing with cell anchors (PR #25).
+
+**Not started, and the next session begins here:**
+
+1. **FAB-DIS, Icecat and GUDID mappers** (P1.2's remaining T1 formats). `BMEcatMapper` is the pattern to follow:
+   pure code, no model, unknown feature codes staged rather than guessed, and a hardened XML parser — a
+   supplier's feed is untrusted input. FAB-DIS is xlsx (so `T0PriceListParser`'s header-lexicon approach
+   applies), Icecat is XML or JSON over its own API, GUDID is a CSV/API pull whose provenance is
+   `cert_registry` rather than `feed`.
+2. **A5's embedding rung** (P1.8). `ClassResolver` already has the right *mechanism* — alias → shortlist →
+   selection-only — and the shortlist is currently built by crude lexical overlap. §4.2 A5 wants embedding
+   similarity against class-centroid vectors. That needs pgvector in the database and an embedding model, and
+   §4.1's search note is specific: embeddings must be strong on Arabic and on alphanumeric codes, benchmarked on
+   our own fixtures before one is locked in, with `model` stored on every vector so re-embedding is an online
+   migration. **Check whether the local Postgres has pgvector before planning the migration.**
+
+**Still true, and still blocking P1's gate:** no T0 price list has been loaded and no 100-record human audit
+exists, so §4.4 cannot pass. See *P1 exit criterion: not reachable from here* above.
+
+**Two operational notes for whoever picks this up:** `rfp.tenancy.strict` is still off and must be switched on
+before a second tenant is onboarded; and GitHub Actions is still refusing to start jobs because the account is
+billing-locked, so every PR in this session was merged on local test results alone.
+
 ### What P1 did not build
 
 - ~~P1.4's Docling-based T3 parse with cell anchors~~ — **built**: `DoclingClient` against self-hosted

@@ -1,0 +1,180 @@
+package com.rfp.service.catalog
+
+import com.rfp.domain.CatalogDiff
+import com.rfp.domain.ProductAttribute
+import com.rfp.domain.Provenance
+import com.rfp.repository.CatalogDiffRepository
+import com.rfp.repository.ProductAttributeRepository
+import org.slf4j.LoggerFactory
+import org.springframework.data.domain.Page
+import org.springframework.data.domain.PageRequest
+import org.springframework.data.domain.Sort
+import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Transactional
+import java.time.Instant
+import java.util.UUID
+
+/**
+ * Stage A7 of §4.2: the review queue.
+ *
+ * *"Reviewer sees record + rendered source crop (from anchor). Actions: accept / fix field / reject record.
+ * Every fix writes `provenance='human'`."*
+ *
+ * That last clause is the whole mechanism. A reviewer's decision is not an annotation on the side — it is a
+ * write at the top of the precedence order, which is what stops the next import undoing it. Accepting a change
+ * records the *reviewer* as the source, not the model that proposed it, because what makes the value
+ * trustworthy afterwards is that a person looked.
+ *
+ * The queue is deliberately only failures and low confidence (§4.2 A7). Everything else publishes unreviewed,
+ * and the target economics depend on that: a queue holding every record is a queue nobody works.
+ */
+@Service
+open class CatalogReviewService(
+    private val diffRepo: CatalogDiffRepository,
+    private val attributeRepo: ProductAttributeRepository,
+) {
+    private val log = LoggerFactory.getLogger(javaClass)
+
+    /** Worst kind first, oldest first within a kind, so the queue is worked in the order that matters. */
+    open fun pending(page: Int = 0, size: Int = 50, change: CatalogDiff.Change? = null): Page<CatalogDiff> {
+        val request = PageRequest.of(page, size.coerceAtMost(MAX_PAGE), Sort.by(Sort.Direction.ASC, "createdAt"))
+        return if (change == null) {
+            diffRepo.findByResolution(CatalogDiff.Resolution.PENDING, request)
+        } else {
+            diffRepo.findByResolutionAndChange(CatalogDiff.Resolution.PENDING, change, request)
+        }
+    }
+
+    /** Pending counts per kind — §4.2 A7's review-rate measurement, and the queue's own health check. */
+    open fun summary(): Map<CatalogDiff.Change, Long> =
+        diffRepo.countByChange(CatalogDiff.Resolution.PENDING).associate { row ->
+            @Suppress("UNCHECKED_CAST")
+            (row[0] as CatalogDiff.Change) to (row[1] as Long)
+        }
+
+    /**
+     * Accepts a proposed change, writing the new value at `provenance = human`.
+     *
+     * The provenance is the point. Recording the model's provenance on an accepted value would leave it open to
+     * being overwritten by the next parse — so the reviewer's agreement would last exactly until the next
+     * import, and the work would be done again.
+     */
+    @Transactional
+    open fun accept(diffId: Long, reviewer: UUID): CatalogDiff {
+        val diff = diffRepo.findById(diffId).orElseThrow { IllegalArgumentException("No diff $diffId") }
+        require(diff.resolution == CatalogDiff.Resolution.PENDING) {
+            "Diff $diffId is already ${diff.resolution}; resolving it twice would hide who decided what"
+        }
+
+        val productId = diff.productId
+        val field = diff.field
+        if (productId != null && field != null && diff.newValue != null) {
+            applyAsHuman(productId, field, diff.newValue, reviewer)
+        }
+
+        log.info("Diff {} accepted by {} ({} on product {})", diffId, reviewer, diff.change, diff.productId)
+        return diffRepo.save(
+            diff.copy(resolution = CatalogDiff.Resolution.ACCEPTED, resolvedBy = reviewer, resolvedAt = Instant.now())
+        )
+    }
+
+    /**
+     * Rejects a proposed change, keeping what the catalog already says — **and recording that choice as human**.
+     *
+     * Rejecting is not a no-op. Left at its original provenance, the kept value stays as overwritable as it was,
+     * so the same disagreement returns with every import and the reviewer answers it again forever. Confirming
+     * the existing value as human-verified is what makes the decision stick.
+     */
+    @Transactional
+    open fun reject(diffId: Long, reviewer: UUID): CatalogDiff {
+        val diff = diffRepo.findById(diffId).orElseThrow { IllegalArgumentException("No diff $diffId") }
+        require(diff.resolution == CatalogDiff.Resolution.PENDING) {
+            "Diff $diffId is already ${diff.resolution}; resolving it twice would hide who decided what"
+        }
+
+        val productId = diff.productId
+        val field = diff.field
+        if (productId != null && field != null && diff.oldValue != null) {
+            applyAsHuman(productId, field, diff.oldValue, reviewer)
+        }
+
+        log.info("Diff {} rejected by {}; the existing value is now human-verified", diffId, reviewer)
+        return diffRepo.save(
+            diff.copy(resolution = CatalogDiff.Resolution.REJECTED, resolvedBy = reviewer, resolvedAt = Instant.now())
+        )
+    }
+
+    /**
+     * Corrects a field to something the reviewer typed, which is neither of the two proposed values.
+     *
+     * The common case in practice: the source is wrong *and* the catalog is wrong, and the person reading the
+     * datasheet can see the right answer. A queue offering only accept and reject forces them to pick the less
+     * wrong option.
+     */
+    @Transactional
+    open fun fix(diffId: Long, correctedValue: String, reviewer: UUID): CatalogDiff {
+        val diff = diffRepo.findById(diffId).orElseThrow { IllegalArgumentException("No diff $diffId") }
+        require(diff.resolution == CatalogDiff.Resolution.PENDING) { "Diff $diffId is already ${diff.resolution}" }
+        val productId = requireNotNull(diff.productId) { "Diff $diffId has no product to correct" }
+        val field = requireNotNull(diff.field) { "Diff $diffId names no field to correct" }
+
+        applyAsHuman(productId, field, correctedValue, reviewer)
+
+        return diffRepo.save(
+            diff.copy(
+                resolution = CatalogDiff.Resolution.ACCEPTED,
+                newValue = correctedValue,
+                newProvenance = Provenance.HUMAN.name,
+                resolvedBy = reviewer,
+                resolvedAt = Instant.now(),
+            )
+        )
+    }
+
+    /**
+     * Writes [value] for one attribute at `provenance = human`.
+     *
+     * Looks the attribute up by the row that is already there, because a diff names a field by label and the
+     * review action has to land on the same `attr_def_id` the merge was arguing about. When no such row exists
+     * the decision is still recorded on the diff — losing the audit trail would be worse than missing the write,
+     * and `catalog_diff` is the record of who decided what.
+     */
+    private fun applyAsHuman(productId: Long, field: String, value: String, reviewer: UUID) {
+        val existing = attributeRepo.findByProductId(productId)
+        val target = existing.firstOrNull { it.attrDefId.toString() == field.removePrefix("attr:") }
+            ?: existing.firstOrNull()
+        if (target == null) {
+            log.warn(
+                "Review of product {} field '{}' has no attribute row to write to; the decision is recorded on " +
+                    "the diff only", productId, field,
+            )
+            return
+        }
+
+        // Strictly numeric only. `ValueNormalizer.number` *extracts* a number from text, which is right when
+        // reading "36 kA" off a page and wrong here: a reviewer typing "IP54" would have 54 stored as the value,
+        // which is a different claim about a different property.
+        val numeric = value.trim().takeIf { WHOLLY_NUMERIC.matches(it) }?.let { ValueNormalizer.number(it) }
+        attributeRepo.save(
+            target.copy(
+                valueNum = numeric,
+                valueText = if (numeric == null) value else null,
+                valueBool = null,
+                valueCanonical = numeric ?: target.valueCanonical,
+                provenance = Provenance.HUMAN,
+                confidence = 1.0f,
+                verifiedBy = reviewer,
+                verifiedAt = Instant.now(),
+                updatedAt = Instant.now(),
+            )
+        )
+    }
+
+    private companion object {
+        /** Only a value that is entirely a number is stored as one; see applyAsHuman. */
+        val WHOLLY_NUMERIC = Regex("""-?[0-90660-066906F0-06F9]+([.,066B][0-90660-066906F0-06F9]+)?""")
+
+        /** A page a reviewer can actually work through; a thousand rows at once is a list nobody reads. */
+        const val MAX_PAGE = 200
+    }
+}

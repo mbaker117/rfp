@@ -199,6 +199,14 @@ A product the new edition does not list is proposed `obsolete`, **never deleted*
 
 `AcceptanceGate` computes §4.4's per-principal criteria. Three are computable; **the audited attribute error is not** — §4.4 wants a person checking 100 records against source PDFs — so the gate reports it as *unmeasured* and refuses to pass. A gate that reads "three of four met, one unmeasured" as a pass is not a gate. An audit of fewer than 100 records is reported insufficient rather than extrapolated, because an error rate from twelve records cannot distinguish 1% from 8%. An empty catalog is **not** 100% classified, so 0/0 fails rather than passing vacuously.
 
+**A7 the review queue** (`CatalogReviewService`). The clause carrying the mechanism is §4.2's *"every fix writes `provenance='human'`"*: a reviewer's decision is a write at the top of the precedence order, not an annotation beside it.
+
+Both directions matter. **Accepting** records the *reviewer* as the source, not the model that proposed the value — recording the model's provenance would leave the value as overwritable as before, so the agreement would last exactly until the next import. **Rejecting** is not a no-op either: it confirms the existing value as human-verified, because leaving it at `llm_parse` means the same disagreement returns with every import and the reviewer answers it forever. There is also a `fix` action for the common case where the source is wrong *and* the catalog is wrong.
+
+A reviewer's typed value is parsed **strictly**: `ValueNormalizer.number` *extracts* a number from text, which is right for "36 kA" off a page and wrong here, where "IP54" would be stored as the number 54 — a different claim about a different property.
+
+No reviewer UI and no source crop yet; the crop needs the cell anchors P1.4 has not produced.
+
 ### Evaluation harness (`com.rfp.harness`, `/fixtures`, `/contracts`)
 
 The spec makes the harness central — §10: *phases are gated by harness numbers, not vibes* — so it is production code, not a test utility, and runs on every build.

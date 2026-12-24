@@ -84,11 +84,45 @@ Exit: §4.4 acceptance criteria met on the pilot principal (≥95% classified, �
 | P1.3 | A2 triage (text coverage, table density, language, rotation → route) | §4.2 | **DONE** — `DocumentTriage`, deterministic. A page with no text is routed by whether it carries an *image*: a scan needs vision, a blank page needs nothing, and character count alone cannot tell them apart |
 | P1.4 | A3 T3 parse with cell anchors and header schema induction | §4.2 | MISSING — PDFBox text strip only |
 | P1.5 | A6 deterministic validators (plausibility bounds, required-attribute completeness, MPN format, cross-field consistency, anchor presence) | §4.2 | **DONE** — `CatalogValidator`, no LLM (§8.1 code-only row). Several tests pin down what must *not* be flagged, since "the reviewer touches only flagged records" fails equally in both directions |
-| P1.6 | A7 review queue + reviewer UI with rendered source crop | §4.2 | MISSING — everything publishes unreviewed |
+| P1.6 | A7 review queue + reviewer UI with rendered source crop | §4.2 | **PARTIAL** — `CatalogReviewService` is the queue: pending by kind, accept / reject / fix, and **every action writes `provenance='human'`**, which is what stops the next import undoing it. **No reviewer UI and no source crop** — the crop needs the cell anchors P1.4 has not produced yet |
 | P1.7 | A8 publish: precedence merge, version increment, index refresh | §4.2 | **DONE (merge and diffs)** — `CatalogPublisher` applies the precedence merge and raises `catalog_diff` rows (V18); a refusal that agrees with the catalog raises nothing, because a queue of non-events trains reviewers to ignore it. Index refresh waits on the indexes (P3) |
 | P1.8 | A5 classify by alias → embedding centroid → selection-only LLM over top-10 | §4.2, §8.1 | **PARTIAL — doctrine violation repaired** — `ClassResolver`: alias → lexical shortlist → selection-only `LlmService.selectClass`, which returns an *index* into a given list and is rejected in code if out of range (rule 3 applied to classes). The embedding-centroid rung needs pgvector and an embedding model and is still missing; lexical ranking stands in for it |
 | P1.9 | A4 completion: Arabic-Indic digits, range parsing (`63–100 A` → num/num_hi), locale decimals | §4.2 | **DONE** — `ValueNormalizer`: Arabic-Indic and Extended digits, U+066B/U+066C separators, ranges with comparator (`min. 25 kA` is `gte`, not `eq`), decimal style by document locale, dual ratings refused |
 | P1.10 | §4.4 acceptance measurement and per-principal gating | §4.4 | **DONE (the gate); UNMEASURABLE here** — `AcceptanceGate` computes classification, datasheet coverage, completeness and decoder-suite status, and **refuses to pass with no human audit**: §4.4's ≤1% attribute error is checked against source PDFs by a person, and nothing in the database substitutes. An audit under 100 records is reported insufficient, not extrapolated |
+
+
+### P1 exit criterion: not reachable from here
+
+§4.4 gates a principal on four numbers, and `AcceptanceGate` computes them. Two of the four cannot be satisfied
+by writing code:
+
+- **≥95% of T0 SKUs classified** needs T0 SKUs. No distributor price list has been loaded, so the denominator is
+  zero — and the gate deliberately fails 0/0 rather than reading an empty catalog as fully classified.
+- **≤1% audited attribute error on 100 records** needs *"a random 100-record sample checked against source
+  PDFs"*, by a person. The gate records what an audit found and refuses to pass without one.
+
+The other two are satisfiable today: the decoder suite passes, and datasheet coverage is computable once a class
+has SKUs with datasheets.
+
+So P1 is **built but ungated**. What it needs is not more code:
+
+1. A real T0 price list from the pilot principal, which §4.1 makes the thing that defines the SKU universe.
+2. A labelling session with the pilot's sales engineer — which §9 points out is *also* a discovery activity, not
+   just a QA chore.
+
+Until then the honest status is that the catalog machinery exists, is tested, and has never been run against a
+real principal's data.
+
+### What P1 did not build
+
+- **P1.4's Docling-based T3 parse with cell anchors.** §4.2 A3 names Docling specifically, self-hosted, because
+  catalogs must not leave Specta infrastructure. There is no JVM equivalent, and PDFBox text positions are not
+  table cell boundaries. The current LLM catalog parse stands in, without anchors — which is why
+  `CatalogValidator`'s anchor check will flag every parsed value until this lands.
+- **The reviewer UI** (P1.6). The queue exists; the screen does not, and the source crop it should show needs
+  the anchors above.
+- **The embedding rung of A5** (P1.8), which needs pgvector and an embedding model.
+- **FAB-DIS, Icecat and GUDID mappers** (P1.2).
 
 ## P2 — tender extraction E1–E6
 

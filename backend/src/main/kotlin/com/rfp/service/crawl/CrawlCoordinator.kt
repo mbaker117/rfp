@@ -73,6 +73,8 @@ class CrawlCoordinator(
     private val completenessService: CrawlCompletenessService,
     @Lazy private val crawlReconciler: CrawlReconciler,
     private val objectMapper: ObjectMapper,
+    /** Off by default (§11). The crawl tests pass it enabled, since crawling is what they exercise. */
+    private val crawlerSwitch: CrawlerSwitch = CrawlerSwitch(enabled = true),
     private val clock: Clock = Clock.systemUTC(),
 ) {
     companion object {
@@ -92,6 +94,7 @@ class CrawlCoordinator(
      * The run starts in [CrawlRunStatus.QUEUED]; [processBatch] transitions it to CRAWLING.
      */
     fun enqueue(supplierId: Long, overrides: CrawlRunOverrides? = null): Long {
+        crawlerSwitch.requireEnabled()
         val supplier = supplierRepo.findById(supplierId)
             .orElseThrow { IllegalArgumentException("Supplier $supplierId not found") }
         val website = supplier.officialWebsite
@@ -132,6 +135,7 @@ class CrawlCoordinator(
      * Returns [BatchOutcome.MORE_WORK] while pending URLs remain (caller should invoke again).
      */
     fun processBatch(runId: Long): BatchOutcome {
+        crawlerSwitch.requireEnabled()
         val run = runRepo.findById(runId)
             .orElseThrow { IllegalArgumentException("Run $runId not found") }
 
@@ -228,6 +232,7 @@ class CrawlCoordinator(
      * [CrawlBatchJob] will pick it up on the next tick).
      */
     fun resume(runId: Long) {
+        crawlerSwitch.requireEnabled()
         val run = runRepo.findById(runId).orElse(null) ?: return
         if (run.status == CrawlRunStatus.CRAWLING || run.status == CrawlRunStatus.QUEUED) return
         run.status = CrawlRunStatus.QUEUED
@@ -248,6 +253,7 @@ class CrawlCoordinator(
 
     /** Reset all FAILED URLs for a run back to PENDING so they can be retried. */
     fun retryFailed(runId: Long) {
+        crawlerSwitch.requireEnabled()
         val now = clock.instant()
         val failed = urlRepo.findByRunIdAndStatus(runId, CrawlUrlStatus.FAILED)
         for (url in failed) {

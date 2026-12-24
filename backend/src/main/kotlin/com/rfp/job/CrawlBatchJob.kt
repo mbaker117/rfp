@@ -4,6 +4,7 @@ import com.rfp.domain.CrawlRunStatus
 import com.rfp.repository.CrawlRunRepository
 import com.rfp.service.crawl.BatchOutcome
 import com.rfp.service.crawl.CrawlCoordinator
+import com.rfp.service.crawl.CrawlerSwitch
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Qualifier
@@ -28,6 +29,7 @@ class CrawlBatchJob(
     private val runRepo: CrawlRunRepository,
     private val coordinator: CrawlCoordinator,
     @Qualifier("crawlBatchExecutor") private val executor: Executor,
+    private val crawlerSwitch: CrawlerSwitch = CrawlerSwitch(enabled = true),
 ) {
     companion object {
         private val log = LoggerFactory.getLogger(CrawlBatchJob::class.java)
@@ -49,6 +51,8 @@ class CrawlBatchJob(
     @Scheduled(fixedDelay = 5_000)
     @SchedulerLock(name = "driveQueuedRuns", lockAtMostFor = "PT14M")
     fun driveQueuedRuns() {
+        // Switched off: a run queued before the switch was thrown stays visible and cancellable, but nothing fetches.
+        if (!crawlerSwitch.enabled) return
         val activeStatuses = listOf(CrawlRunStatus.QUEUED, CrawlRunStatus.CRAWLING)
         val activeRuns = try {
             runRepo.findByStatusIn(activeStatuses)

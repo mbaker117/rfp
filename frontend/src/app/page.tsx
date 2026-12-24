@@ -7,6 +7,7 @@ import { SupplierCombobox, type SelectedSupplier } from '@/src/components/Suppli
 import { JobStatusPoller } from '@/src/components/JobStatusPoller';
 import { api } from '@/src/lib/api';
 import { useAuth } from '@/src/hooks/useAuth';
+import { crawlerEnabled } from '@/src/lib/features';
 
 export default function Home() {
   const { token, logout } = useAuth();
@@ -232,7 +233,8 @@ export default function Home() {
               )}
 
               <div className="border-t border-slate-100 pt-2 space-y-1">
-                {scrapeSupplierId === null && (
+                {/* Crawling is switched off (see src/lib/features.ts). */}
+                {crawlerEnabled && scrapeSupplierId === null && (
                   <>
                     <button
                       type="button"

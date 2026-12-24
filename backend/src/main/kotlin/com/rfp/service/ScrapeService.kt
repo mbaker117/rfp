@@ -7,6 +7,7 @@ import com.rfp.domain.CatalogIngest
 import com.rfp.repository.CatalogIngestRepository
 import com.rfp.repository.SupplierRepository
 import com.rfp.service.crawl.CrawlCoordinator
+import com.rfp.service.crawl.CrawlerSwitch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.springframework.beans.factory.annotation.Autowired
@@ -25,8 +26,11 @@ data class CrawlResult(val content: String, val stepLog: String)
 open class ScrapeService(
     private val llmService: LlmService,
     @Value("\${rfp.scraper.throttle-ms:1500}") val throttleMs: Long = 1500,
-    @Value("\${rfp.scraper.adaptive-enabled:true}") val adaptiveEnabled: Boolean = true
+    @Value("\${rfp.scraper.adaptive-enabled:true}") val adaptiveEnabled: Boolean = true,
+    private val crawlerSwitch: CrawlerSwitch = CrawlerSwitch(enabled = true)
 ) {
+    private val logger = org.slf4j.LoggerFactory.getLogger(ScrapeService::class.java)
+
     @Autowired @Lazy lateinit var self: ScrapeService
 
     /**
@@ -61,6 +65,11 @@ open class ScrapeService(
      */
     @Async("taskExecutor")
     open fun runScrapeJobAsync(supplierId: Long) {
+        // Both branches below fetch supplier pages, so the switch covers both. @Async: nothing is waiting on a throw.
+        if (!crawlerSwitch.enabled) {
+            logger.info("Crawler is switched off; ignoring scrape request for supplier {}", supplierId)
+            return
+        }
         if (adaptiveEnabled) {
             coordinator.enqueue(supplierId, null)
         } else {

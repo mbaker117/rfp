@@ -103,3 +103,13 @@ it('marks a line whose requirement still needs a check', () => {
   expect(screen.getByText('3.1')).toBeInTheDocument();
   expect(screen.getByText('needs review')).toBeInTheDocument();
 });
+
+it('says why there is no product, and what a near miss fails', () => {
+  render(<ReportTable items={[
+    { ...items[0], lineId: 5, status: 'not_found', matchedProduct: null, reason: 'no_compliant_product', alternatives: [{ ...items[0].alternatives[0], relaxations: ['breaking_capacity_ka'] }] },
+    { ...items[0], lineId: 6, reason: 'requirements_set_aside', relaxations: ['mounting'] },
+  ]} />);
+  expect(screen.getByText('Does not confirm: mounting')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('Nothing meets the requirements'));
+  expect(screen.getByText('Does not meet or state: breaking_capacity_ka')).toBeInTheDocument();
+});

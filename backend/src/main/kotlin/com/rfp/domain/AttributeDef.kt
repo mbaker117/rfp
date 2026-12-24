@@ -32,7 +32,9 @@ data class AttributeDef(
     val plausibleMin: java.math.BigDecimal? = null,
     val plausibleMax: java.math.BigDecimal? = null,
     /** Required for a complete record of this class; A6 checks completeness and section 4.4 gates on it. */
-    val required: Boolean = false
+    val required: Boolean = false,
+    /** Never set aside when looking for a product (§6.2). Null: decided by the name, see SafetyCritical. */
+    val safetyCritical: Boolean? = null
 ) {
     override fun equals(other: Any?) = other is AttributeDef && id == other.id
     override fun hashCode() = id.hashCode()

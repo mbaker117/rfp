@@ -81,6 +81,10 @@ class ProposalServiceTest {
             mapOf("productId" to 6L, "name" to "Cheap", "mpn" to null,
                 "score" to 80, "attributeVerdicts" to emptyList<Any>(),
                 "price" to 99.50, "currency" to "JOD",
+                "description" to null, "manualLink" to null, "supplierName" to "Acme"),
+            // Cheaper still, but it misses something the match does not, so it must not be proposed.
+            mapOf("productId" to 8L, "name" to "Unsafe", "mpn" to null, "score" to 90, "attributeVerdicts" to emptyList<Any>(),
+                "relaxations" to listOf("breaking_capacity_ka"), "price" to 1.0, "currency" to "JOD",
                 "description" to null, "manualLink" to null, "supplierName" to "Acme")))
         val matchResult = MatchResult(id = 1L, line = line, product = expensiveProduct,
             matchType = "spec", score = 90, status = "matched",

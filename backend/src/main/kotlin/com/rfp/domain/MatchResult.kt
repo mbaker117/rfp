@@ -25,5 +25,13 @@ data class MatchResult(
     val status: String,                 // matched, partial, not_found
     @Column(columnDefinition = "jsonb")
     @JdbcTypeCode(SqlTypes.JSON)
-    val alternatives: String = "[]"
-)
+    val alternatives: String = "[]",
+    /** Why there is no product, or why the one shown needs a person; codes are MatchReason's. */
+    val reason: String? = null,
+    /** Requirements that were set aside to find this product. */
+    @Column(columnDefinition = "text[]")
+    val relaxations: Array<String> = emptyArray()
+) {
+    override fun equals(other: Any?) = other is MatchResult && id == other.id && (id != 0L || this === other)
+    override fun hashCode() = id.hashCode()
+}

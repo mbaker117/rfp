@@ -27,6 +27,10 @@ data class Product(
     val isStale: Boolean = false,
     /** How sure the class is (§4.2 A5): 1 when the import used the class's own name, null when never recorded. */
     val classConfidence: Float? = null,
+    /** `active`, `obsolete`, `superseded` or `pending_review`; only an active product is offered (V17). */
+    val lifecycle: String = "active",
+    /** From the distributor's own file only. Null means nobody has confirmed it, which is not a no. */
+    val sellable: Boolean? = null,
     val crawlMissCount: Int = 0,
     val canonicalSourceUrl: String? = null,
     val lastObservedAt: Instant? = null,

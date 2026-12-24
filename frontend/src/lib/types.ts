@@ -28,12 +28,17 @@ export interface Alternative {
   mpn: string | null;
   score: number;
   attributeVerdicts: AttributeVerdict[];
+  /** Requirements this product does not meet. */
+  relaxations?: string[];
 }
 
 export interface MatchResultItem {
   lineId: number;
   lineNo?: string | null;
   needsReview?: boolean;
+  /** Why there is no product, or why the one shown needs a person. */
+  reason?: string | null;
+  relaxations?: string[];
   description: string;
   qty: number | null;
   matchType: 'exact' | 'spec' | null;

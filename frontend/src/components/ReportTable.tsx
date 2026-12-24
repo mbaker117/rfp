@@ -15,6 +15,20 @@ function asArray<T>(value: T[] | string | null | undefined): T[] {
   return [];
 }
 
+const REASONS: Record<string, string> = {
+  brand_not_carried: 'The required make is not carried',
+  no_compliant_product: 'Nothing meets the requirements',
+  no_product_in_class: 'No products of this kind',
+  class_uncertain: 'Kind of product unclear',
+  nothing_to_check: 'No requirements to check',
+  named_product_deviates: 'The named product differs',
+};
+
+function reasonText(item: MatchResultItem): string | null {
+  if (item.reason === 'requirements_set_aside') return `Does not confirm: ${(item.relaxations ?? []).join(', ')}`;
+  return item.reason ? REASONS[item.reason] ?? item.reason.replaceAll('_', ' ') : null;
+}
+
 const show = (v: unknown) =>
   v === null || v === undefined ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v);
 
@@ -80,6 +94,7 @@ function ExpandedRow({ item }: { item: MatchResultItem }) {
                     {alt.name}
                     {alt.mpn && <span className="text-slate-400 ml-1">({alt.mpn})</span>}
                     <span className="ml-2 text-slate-500">score: {alt.score}</span>
+                    {(alt.relaxations?.length ?? 0) > 0 && <span className="block text-amber-800">Does not meet or state: {alt.relaxations!.join(', ')}</span>}
                   </li>
                 ))}
               </ul>
@@ -131,6 +146,7 @@ export function ReportTable({ items }: { items: MatchResultItem[] }) {
                 <td className="px-4 py-3"><ScoreBar score={item.score} /></td>
                 <td className="px-4 py-3">
                   <StatusBadge status={item.status} />
+                  {reasonText(item) && <span className="block mt-1 text-xs text-slate-500">{reasonText(item)}</span>}
                   {item.needsReview && <span className="block mt-1 text-xs text-amber-800">needs review</span>}
                 </td>
                 <td className="px-4 py-3 text-slate-700">{item.matchedProduct ?? '—'}</td>

@@ -8,6 +8,7 @@ import com.rfp.service.MatchingEngineService
 import com.rfp.service.ReportService
 import com.rfp.service.TenderExtractionService
 import com.rfp.service.catalog.DocumentStore
+import com.rfp.service.tender.ExtractionReportView
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.Authentication
@@ -138,10 +139,12 @@ open class RfpController(
         val userId = auth.name.toLongOrNull() ?: return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build()
         val tender = tenderRepo.findById(id).orElseThrow { NoSuchElementException("Tender $id not found") }
         if (tender.userId != userId) return ResponseEntity.status(HttpStatus.FORBIDDEN).build()
-        val lineCount = tenderLineRepo.findByTenderId(id).size
+        val lines = tenderLineRepo.findByTenderId(id)
         val results = matchResultRepo.findByLineTenderId(id).map { r ->
             mapOf(
                 "lineId" to r.line.id,
+                "lineNo" to r.line.lineNo,
+                "needsReview" to r.line.needsReview,
                 "description" to r.line.description,
                 "qty" to r.line.qty,
                 "matchType" to r.matchType,
@@ -153,7 +156,8 @@ open class RfpController(
                 "alternatives" to r.alternatives
             )
         }
-        return ResponseEntity.ok(mapOf("rfpId" to tender.id, "status" to tender.status, "lineCount" to lineCount, "items" to results))
+        return ResponseEntity.ok(mapOf("rfpId" to tender.id, "status" to tender.status, "lineCount" to lines.size, "items" to results,
+            "reviewCount" to lines.count { it.needsReview }, "extraction" to ExtractionReportView.of(tender.extractionReport)))
     }
 
     @GetMapping("/{id}/report/export")

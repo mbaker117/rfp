@@ -38,8 +38,11 @@ class SourceCropRenderer {
                     log.warn("Anchor names page {} of a {}-page document", anchor.page, document.numberOfPages)
                     return null
                 }
-                val rendered = PDFRenderer(document).renderImageWithDPI(index, dpi)
-                val image = anchor.bbox?.let { crop(rendered, it, dpi, document.getPage(index).mediaBox.height) }
+                // An uploaded file chooses its own page size; an enormous one would otherwise exhaust the heap here.
+                val box = document.getPage(index).cropBox
+                val safeDpi = minOf(dpi, MAX_SIDE_PIXELS * 72f / maxOf(box.width, box.height, 1f))
+                val rendered = PDFRenderer(document).renderImageWithDPI(index, safeDpi)
+                val image = anchor.bbox?.let { crop(rendered, it, safeDpi, document.getPage(index).mediaBox.height) }
                     ?: rendered
                 ByteArrayOutputStream().also { ImageIO.write(image, "png", it) }.toByteArray()
             }
@@ -89,5 +92,7 @@ class SourceCropRenderer {
     private companion object {
         /** Context around the cell. A crop cut exactly to the value is hard to place on the page. */
         const val MARGIN_POINTS = 8.0
+        /** An A2 sheet at the default resolution. */
+        const val MAX_SIDE_PIXELS = 3_600f
     }
 }

@@ -50,12 +50,14 @@ class RfpControllerTest {
     @Test
     @WithMockUser(username = "1")
     fun `GET report returns 200 with rfpId and empty items`() {
-        every { tenderRepo.findById(1L) } returns Optional.of(tender)
+        every { tenderRepo.findById(1L) } returns Optional.of(tender.copy(extractionReport = """{"issues":[{"message":"gap"}],"cost_usd":0.4}"""))
         every { tenderLineRepo.findByTenderId(1L) } returns emptyList()
         every { matchResultRepo.findByLineTenderId(1L) } returns emptyList()
 
         mvc.perform(get("/rfp/1/report"))
             .andExpect(status().isOk)
+            .andExpect(jsonPath("$.extraction.issues[0].message").value("gap"))
+            .andExpect(jsonPath("$.extraction.cost_usd").doesNotExist())
             .andExpect(jsonPath("$.rfpId").value(1))
             .andExpect(jsonPath("$.items").isArray)
     }

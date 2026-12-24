@@ -122,11 +122,17 @@ export function ReportTable({ items }: { items: MatchResultItem[] }) {
                 onClick={() => toggle(item.lineId)}
                 className="hover:bg-slate-50 cursor-pointer transition-colors"
               >
-                <td className="px-4 py-3 text-slate-900 max-w-xs truncate">{item.description}</td>
+                <td className="px-4 py-3 text-slate-900 max-w-xs truncate" dir="auto">
+                  {item.lineNo && <span className="text-slate-400 mr-2">{item.lineNo}</span>}
+                  {item.description}
+                </td>
                 <td className="px-4 py-3 text-right text-slate-600">{item.qty ?? '—'}</td>
                 <td className="px-4 py-3 text-center text-slate-500 capitalize">{item.matchType ?? '—'}</td>
                 <td className="px-4 py-3"><ScoreBar score={item.score} /></td>
-                <td className="px-4 py-3"><StatusBadge status={item.status} /></td>
+                <td className="px-4 py-3">
+                  <StatusBadge status={item.status} />
+                  {item.needsReview && <span className="block mt-1 text-xs text-amber-800">needs review</span>}
+                </td>
                 <td className="px-4 py-3 text-slate-700">{item.matchedProduct ?? '—'}</td>
                 <td className="px-4 py-3 text-slate-500 font-mono text-xs">{item.mpn ?? '—'}</td>
               </tr>

@@ -54,7 +54,8 @@ open class TenderExtractionService(
             tenderRepo.save(tender.copy(extractionReport = mapper.writeValueAsString(report(tender, extraction))))
             matchingService.matchAsync(tenderId)
         } catch (e: Exception) {
-            tenderRepo.save(tender.copy(status = "failed", extractionReport = mapper.writeValueAsString(mapOf("error" to (e.message ?: e.javaClass.simpleName)))))
+            log.error("Extracting tender {} failed", tenderId, e)
+            tenderRepo.save(tender.copy(status = "failed", extractionReport = mapper.writeValueAsString(mapOf("error" to userMessage(e)))))
             throw e
         }
     }
@@ -62,7 +63,7 @@ open class TenderExtractionService(
     fun runExtraction(tender: Tender, structure: TenderStructure): TenderExtraction {
         val classes = productClassRepo.findAll()
         val known = classes.map { pc ->
-            KnownClass(pc.name, attrDefRepo.findByProductClassId(pc.id).map { KnownAttribute(it.name, it.datatype, it.canonicalUnit, it.plausibleMin, it.plausibleMax) })
+            KnownClass(pc.name, attrDefRepo.findByProductClassId(pc.id).map(KnownAttribute::of))
         }
         val extraction = TenderInterpreter(known, windowRows, windowChars, confidenceFloor)
             .interpret(structure, windowReader)
@@ -77,12 +78,7 @@ open class TenderExtractionService(
     }
 
     private fun entity(tender: Tender, line: TenderLineDraft, productClass: ProductClass?, index: Int): TenderLine {
-        // A make the tender insists on is a requirement like any other. One it allows a substitute for is not, and
-        // comparing it would mark every substitute as a deviation.
-        val mandatoryBrand = line.brands.singleOrNull()?.takeIf { it.equalAllowed == false }?.let { mapOf("brand" to it.brand) } ?: emptyMap()
-        val required = line.canonical + mandatoryBrand
-        // Duplicate spec names were merged per class: use the canonical names products are stored under.
-        val attributes = productClass?.let { schemaService?.canonicalize(it.id, required) } ?: required
+        val attributes = MatcherView.of(line.canonical, line.brands, productClass, schemaService)
         return TenderLine(
             tender = tender,
             lineNo = line.lineNo,
@@ -99,6 +95,14 @@ open class TenderExtractionService(
             needsReview = line.needsReview,
             reviewReasons = line.reasons.sorted().map { it.code }.toTypedArray(),
         )
+    }
+
+    /** What the uploader is told. Exception texts can name hosts, tables or keys, so those go to the log only. */
+    private fun userMessage(e: Exception): String = when (e) {
+        is UnsupportedFileTypeException -> "This file type is not supported."
+        is LlmException, is java.io.IOException -> "The AI service could not complete the request. The server log has the reason."
+        is IllegalArgumentException -> "The file could not be opened. It may be damaged or protected by a password."
+        else -> "An unexpected error occurred. The server log has the reason."
     }
 
     private fun report(tender: Tender, extraction: TenderExtraction): Map<String, Any?> = mapOf(

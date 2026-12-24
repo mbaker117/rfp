@@ -90,7 +90,7 @@ class LineValidator(classes: List<KnownClass>, private val confidenceFloor: Doub
         // Two quantities in one line means two lines were joined, or a revision; a person has to say which.
         if (printed.size > 1) { reasons += QTY_MISMATCH_COLUMN; return null }
         if (said == null) { if (!shared) reasons += QTY_MISSING; return null }
-        if (!Grounding.isQuoted(said.span, evidence) || !Grounding.statesNumber(said.value.toDouble(), said.span) || said.value.signum() <= 0) {
+        if (said.span == null || !Grounding.isQuoted(said.span, evidence) || !Grounding.statesNumber(said.value.toDouble(), said.span) || said.value.signum() <= 0) {
             reasons += NO_SOURCE_SPAN
             return null
         }
@@ -107,7 +107,8 @@ class LineValidator(classes: List<KnownClass>, private val confidenceFloor: Doub
     private fun checkAttribute(
         said: LineAttribute, evidence: String, rows: List<SourceRow>, known: KnownClass?, reasons: MutableSet<ReviewReason>,
     ): LineAttribute? {
-        if (!Grounding.isQuoted(said.span, evidence)) { reasons += NO_SOURCE_SPAN; return null }
+        val span = said.span ?: return null
+        if (!Grounding.isQuoted(span, evidence)) { reasons += NO_SOURCE_SPAN; return null }
         val def = known?.attributes?.firstOrNull { it.name == said.name }
         // "24" answered as text is still the number 24, and "twin" is 2 where the class wants a number.
         val value = if (said.value !is String) said.value
@@ -115,19 +116,19 @@ class LineValidator(classes: List<KnownClass>, private val confidenceFloor: Doub
 
         when (value) {
             is BigDecimal -> {
-                val stated = Grounding.statesNumber(value.toDouble(), said.span) &&
-                    (said.valueHi == null || Grounding.statesNumber(said.valueHi.toDouble(), said.span))
+                val stated = Grounding.statesNumber(value.toDouble(), span) &&
+                    (said.valueHi == null || Grounding.statesNumber(said.valueHi.toDouble(), span))
                 if (!stated) { reasons += VALUE_NOT_IN_SPAN; return null }
             }
             is String -> {
                 if (def?.datatype == "numeric") reasons += VALUE_AMBIGUOUS
                 // An Arabic span with an English value is a translation, which letters cannot check.
-                val translated = said.span.any { it in '\u0600'..'\u06FF' } && value.none { it in '\u0600'..'\u06FF' }
-                if (!translated && !Grounding.statesText(value, said.span)) reasons += VALUE_NOT_IN_SPAN
+                val translated = span.any { it in '\u0600'..'\u06FF' } && value.none { it in '\u0600'..'\u06FF' }
+                if (!translated && !Grounding.statesText(value, span)) reasons += VALUE_NOT_IN_SPAN
             }
         }
         // Reading kA as A is a factor of a thousand, so the unit has to be printed too, if only in the heading.
-        val printedUnits = (listOf(said.span, evidence) + rows.flatMap { it.headers }).joinToString(" ")
+        val printedUnits = (listOf(span, evidence) + rows.flatMap { it.headers }).joinToString(" ")
         if (said.unit != null && Units.isMeasure(said.unit) && Units.spellings(said.unit).none { unitPrinted(it, printedUnits) }) {
             reasons += UNIT_MISMATCH
             return null
@@ -177,7 +178,7 @@ class LineValidator(classes: List<KnownClass>, private val confidenceFloor: Doub
      * "100 x 50 mm" is a requirement nobody will check a product against, and no check of what *was* returned sees it.
      */
     private fun hasUnreadFigure(answer: AnswerLine, attributes: List<LineAttribute>, brands: List<LineBrand>, rows: List<SourceRow>): Boolean {
-        val used = attributes.map { it.span } + answer.standards + answer.parts.map { it.span } +
+        val used = attributes.mapNotNull { it.span } + answer.standards + answer.parts.map { it.span } +
             brands.flatMap { listOfNotNull(it.brand, it.series, it.span) } + listOfNotNull(answer.qty?.span, answer.inheritFrom)
         val left = rows.flatMap { row ->
             row.resolved.filterIndexed { i, _ -> row.roles.getOrNull(i) !in COUNTED_ELSEWHERE }

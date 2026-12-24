@@ -32,6 +32,8 @@ export interface Alternative {
 
 export interface MatchResultItem {
   lineId: number;
+  lineNo?: string | null;
+  needsReview?: boolean;
   description: string;
   qty: number | null;
   matchType: 'exact' | 'spec' | null;
@@ -48,6 +50,54 @@ export interface RfpReport {
   status: string;
   lineCount: number;
   items: MatchResultItem[];
+  reviewCount?: number;
+  extraction?: ExtractionReport | null;
+}
+
+/** Findings about a whole tender document (`tender.extraction_report`). */
+export interface ExtractionReport {
+  issues?: { kind: string; message: string }[];
+  skipped?: { text: string; reason: string }[];
+  /** Set when the extraction failed. */
+  error?: string;
+}
+
+export interface ReviewLine {
+  id: number;
+  lineNo: string | null;
+  description: string | null;
+  rawText: string;
+  qty: number | null;
+  qtyUnit: string | null;
+  className: string | null;
+  needsReview: boolean;
+  reviewed: boolean;
+  reasons: string[];
+  attributes: { name: string; value: string; unit: string | null; confidence: number; human: boolean }[];
+  brands: string[];
+  equalAllowed: boolean | null;
+  parts: { description: string; qty: number | null }[];
+  source: { page?: number; sheet?: string; cell?: string; block?: number; row?: number } | null;
+  hasCrop: boolean;
+}
+
+export interface TenderReview {
+  tenderId: number;
+  filename: string;
+  status: string;
+  lines: ReviewLine[];
+  extraction: ExtractionReport | null;
+  classes: string[];
+  hasProposals: boolean;
+}
+
+export interface LineEdit {
+  description?: string;
+  qty?: string;
+  qtyUnit?: string;
+  className?: string;
+  equalAllowed?: boolean;
+  attributes?: Record<string, { value: string; unit?: string }>;
 }
 
 export interface JobStatus {

@@ -91,13 +91,13 @@ class TenderExtractionServiceTest {
     }
 
     @Test
-    fun `a failed call fails the tender and says why`() {
+    fun `a failed call fails the tender, telling the uploader without exposing the details`() {
         every { llmService.readTenderWindow(any(), any()) } throws LlmException("LLM API error 401: bad key")
 
         assertThatThrownBy { service.extract(1L, byteArrayOf(1), "xlsx", emptyList()) }.hasMessageContaining("bad key")
 
         assertThat(savedTenders.last().status).isEqualTo("failed")
-        assertThat(savedTenders.last().extractionReport).contains("bad key")
+        assertThat(savedTenders.last().extractionReport).contains("AI service").doesNotContain("bad key", "401")
         verify(exactly = 0) { matchingService.matchAsync(any()) }
     }
 }

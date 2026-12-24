@@ -146,6 +146,8 @@ Crawling supplier websites to discover products is a non-goal of the build spec 
 - **Cost (§5.3):** `CachedWindowReader` keeps every usable answer in `tender_window_cache`, so a repeated run pays only for what changed. When the budget runs out the lines already read are kept, every unread item becomes a flagged line, and matching still runs. Any other failure fails the tender loudly; uploading it again reuses the cached windows.
 - `tender_line.extracted` holds the full contract; `attributes` is the matcher's view of it, in canonical units. `needs_review`/`review_reasons` are set by validators, never by the model. Document-level findings and every skipped row are in `tender.extraction_report`.
 
+**Review (E6):** `TenderReviewService` behind `/rfp/{id}/review`, screen at `/rfp/[id]/review`, for the tender's owner. Corrections are stored with `provenance: human` and no span, parsed strictly (as in the catalog review), and the line alone is matched again; existing proposals are not touched and the screen says so. `review_reasons` survives a review because it measures the review rate. A dismissed line moves to the skipped rows, so it stays accounted for. Users see `ExtractionReportView`, never the raw report or exception texts.
+
 **`ExtractionGateTest` replays recorded model answers** (`fixtures/*/recorded.json`) through this pipeline. Answers are keyed by the exact prompt, so changing the prompt, the rows or `fixtures/classes.json` fails the gate until they are recorded again (`TenderAnswerRecorder`, see `fixtures/README.md`). Bump `TENDER_PROMPT_VERSION` with the prompt.
 
 ### Matching engine
@@ -277,11 +279,11 @@ Stateless JWT (jjwt), BCrypt hashes, `app_user` table. `JwtUtil.generateToken(us
 
 ### Database
 
-Flyway owns the schema (`ddl-auto: validate`) — every column change needs a new `V{N}__description.sql`. V1/V2 created the original `company`/`instrument` tables; **V3 (`specta_schema`) introduced the current model** and V8–V10 added the crawl tables and product identity key, V11 the catalog chunk cache, V12 an index for item-number matching, V13 spec-name aliases, V14 the `llm_call` telemetry table, V15 `tender.budget_usd`, V16 tenancy, V17 `product_attribute`, V18 `catalog_diff`, V19 `document`, V20 `class_embedding` + `class_alias`, V21 the alias's supplier, V22 the Line Contract columns on `tender_line` and `tender`, and V23 the tender window cache. JSON attribute bags (`product.attributes`, `tender_line.attributes`) are `jsonb` columns mapped as `String` with `@JdbcTypeCode(SqlTypes.JSON)`.
+Flyway owns the schema (`ddl-auto: validate`) — every column change needs a new `V{N}__description.sql`. V1/V2 created the original `company`/`instrument` tables; **V3 (`specta_schema`) introduced the current model** and V8–V10 added the crawl tables and product identity key, V11 the catalog chunk cache, V12 an index for item-number matching, V13 spec-name aliases, V14 the `llm_call` telemetry table, V15 `tender.budget_usd`, V16 tenancy, V17 `product_attribute`, V18 `catalog_diff`, V19 `document`, V20 `class_embedding` + `class_alias`, V21 the alias's supplier, V22 the Line Contract columns on `tender_line` and `tender`, V23 the tender window cache, and V24 who reviewed a tender line. JSON attribute bags (`product.attributes`, `tender_line.attributes`) are `jsonb` columns mapped as `String` with `@JdbcTypeCode(SqlTypes.JSON)`.
 
 ### Frontend
 
-`src/app/` App Router: `/` (upload flow), `/auth`, `/my-rfps`, `/rfp/[id]`, `/admin/*`. Imports use the `@/*` alias rooted at the frontend directory, so paths look like `@/src/lib/api`. All backend calls go through the single typed client in `src/lib/api.ts` (`api.auth`, `api.proposals`, `api.myRfps`, `api.admin`, `api.crawl`) — add new endpoints there rather than calling `fetch` from components. `useAuth()` reads the JWT from `localStorage['token']`, decodes the `role` claim client-side, and redirects to `/auth?next=<path>` when absent.
+`src/app/` App Router: `/` (upload flow), `/auth`, `/my-rfps`, `/rfp/[id]`, `/rfp/[id]/review`, `/admin/*`. Imports use the `@/*` alias rooted at the frontend directory, so paths look like `@/src/lib/api`. All backend calls go through the single typed client in `src/lib/api.ts` (`api.auth`, `api.proposals`, `api.myRfps`, `api.tenderReview`, `api.admin`, `api.crawl`) — add new endpoints there rather than calling `fetch` from components. `useAuth()` reads the JWT from `localStorage['token']`, decodes the `role` claim client-side, and redirects to `/auth?next=<path>` when absent.
 
 ---
 

@@ -204,7 +204,7 @@ Exit: line coverage ≥99% on 3 real BOQs; field accuracy at target; review rate
 | P2.3 | E2 deterministic structural parse: header detection, merged-cell propagation, hidden rows, table stitching | §5.1 | **DONE** — `TenderStructureParser`: numbered rows with anchors, from pdf, xls(x) and doc(x). PDF lines come from PDFBox and not Docling, which ran rows together when measured |
 | P2.4 | E1 triage per page | §5.1 | **DONE** — the format is read from the bytes; each PDF page goes to the text parser or is listed for vision, garbled text layers included. Those pages are transcribed one at a time by a vision model |
 | P2.5 | E5 targeted re-verification of low-confidence fields against the anchored region | §5.1 | **DONE** — `LineVerifier` for doubtful values, `PageTranscriber.confirm` for scanned rows |
-| P2.6 | E6 review routing: flagged lines, side-by-side crop, bulk accept, write-back as `provenance='human'` | §5.1 | MISSING |
+| P2.6 | E6 review routing: flagged lines, side-by-side crop, bulk accept, write-back as `provenance='human'` | §5.1 | **DONE** — `/rfp/[id]/review`, for the tender's owner. No `audit_event` table yet; the line records who settled it and when |
 | P2.7 | §5.3 cost guards: `tender.budget_usd`, 80% alert, 100% stop, partial delivery | §5.3 | **DONE** — window answers cached (V23), a spent budget keeps what was read and lists the rest as open lines, spend shown in `extraction_report`. The 80% alert is a log line only |
 | P2.8 | Windowed reading of the whole document, no truncation | §5.1 | **DONE** (PR #14) |
 | P2.9 | Word tables read, not dropped | §5.1 E2 | **DONE** (PR #14) |
@@ -235,6 +235,21 @@ answer had a value below the confidence floor, so for text rows it is covered by
 **Scanned pages** are typed out by a vision model (`PageTranscriber`) and then go through the same checks as any
 other row. The one scanned fixture is clean, computer-drawn text, so it shows that the path works and nothing about
 real scans. Known gap: a page with real text *and* a picture of a table is read as text only, and nothing says so.
+
+### P2 exit criterion: not reachable from here (2026-12-25)
+
+Every P2 deliverable is built (PRs #31-#36). §10's exit is *"line coverage ≥99% on 3 real BOQs; field accuracy at
+target; review rate and cost measured"*, and each part of it needs something the synthetic fixtures cannot give:
+
+1. **Three real BOQs**, anonymised, with labels a sales engineer has checked. Row accounting makes 99% coverage
+   likely by construction, but only of the rows the parser sees, and real layouts are what will test the parser.
+2. **A field-accuracy target.** The spec leaves the number open; it is a product decision to take with those results.
+3. **Cost and review time**, which need real API calls and a person at the review screen. Both are recorded per
+   tender now (`extraction_report`, `reviewed_at`).
+
+Known gaps: text beside a picture of a table on one page; prices printed in PDF rows whose columns are not recognised
+do reach the model; item numbers that Word generates automatically are not in the file's text, so such lines get
+`#1`, `#2`; parts split from a composite line need their class entered by hand.
 
 ## P3 — matching M0–M3
 

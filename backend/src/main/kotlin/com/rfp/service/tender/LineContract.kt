@@ -11,7 +11,8 @@ enum class ReviewReason {
     val code: String get() = name.lowercase()
 }
 
-data class LineQty(val value: BigDecimal, val unit: String?, val confidence: Double, val span: String)
+/** [span] is null, and [human] true, for a value a reviewer entered: the reviewer is the source. */
+data class LineQty(val value: BigDecimal, val unit: String?, val confidence: Double, val span: String?, val human: Boolean = false)
 
 data class LineBrand(val brand: String, val series: String?, val equalAllowed: Boolean?, val span: String?)
 
@@ -23,7 +24,8 @@ data class LineAttribute(
     val unit: String? = null,
     val comparator: String = "eq",
     val confidence: Double,
-    val span: String,
+    val span: String?,
+    val human: Boolean = false,
     /** Line number this was copied from, when the line says "as item 1.2 but ...". */
     val inheritedFrom: String? = null,
 )
@@ -70,16 +72,11 @@ data class TenderLineDraft(
         "source" to anchor.toMap(),
         "raw_text" to rawText,
         "description" to description,
-        "qty" to qty?.let { mapOf("value" to it.value, "unit" to it.unit, "confidence" to it.confidence, "source_span" to it.span) },
-        "brand_mentions" to brands.map { b ->
-            mapOf("brand" to b.brand, "series" to b.series, "equal_allowed" to b.equalAllowed) + (b.span?.let { mapOf("source_span" to it) } ?: emptyMap())
-        },
+        "qty" to qtyJson(),
+        "brand_mentions" to brandJson(),
         "standards" to standards,
-        "attributes" to attributes.map { a ->
-            mapOf("name" to a.name, "value" to a.value, "value_hi" to a.valueHi, "unit" to a.unit, "comparator" to a.comparator,
-                "confidence" to a.confidence, "source_span" to a.span, "inherited_from" to a.inheritedFrom)
-        },
-        "class_guess" to className?.let { mapOf("system" to "local", "code" to it, "confidence" to (classConfidence ?: 0.0)) },
+        "attributes" to attributeJson(),
+        "class_guess" to classJson(),
         "inherit_from" to inheritFrom,
         "composite" to composite,
         "parts" to parts.map { mapOf("description" to it.description, "qty" to it.qty, "source_span" to it.span) },
@@ -87,7 +84,20 @@ data class TenderLineDraft(
         "requires_human_review" to needsReview,
         "review_reasons" to reasons.sorted().map { it.code },
     )
+
+    internal fun qtyJson() = qty?.let { mapOf("value" to it.value, "unit" to it.unit, "confidence" to it.confidence) + source(it.span, it.human) }
+    internal fun brandJson() = brands.map { b ->
+            mapOf("brand" to b.brand, "series" to b.series, "equal_allowed" to b.equalAllowed) + (b.span?.let { mapOf("source_span" to it) } ?: emptyMap())
+        }
+    internal fun attributeJson() = attributes.map { a ->
+            mapOf("name" to a.name, "value" to a.value, "value_hi" to a.valueHi, "unit" to a.unit, "comparator" to a.comparator,
+                "confidence" to a.confidence, "inherited_from" to a.inheritedFrom) + source(a.span, a.human)
+        }
+    internal fun classJson() = className?.let { mapOf("system" to "local", "code" to it, "confidence" to (classConfidence ?: 0.0)) }
 }
+
+private fun source(span: String?, human: Boolean): Map<String, String> =
+    listOfNotNull(span?.let { "source_span" to it }, if (human) "provenance" to "human" else null).toMap()
 
 /** A product class as the interpreter is shown it. */
 data class KnownClass(val name: String, val attributes: List<KnownAttribute>)
@@ -98,4 +108,8 @@ data class KnownAttribute(
     val unit: String?,
     val min: BigDecimal? = null,
     val max: BigDecimal? = null,
-)
+) {
+    companion object {
+        fun of(def: com.rfp.domain.AttributeDef) = KnownAttribute(def.name, def.datatype, def.canonicalUnit, def.plausibleMin, def.plausibleMax)
+    }
+}

@@ -34,7 +34,7 @@ export function JobStatusPoller({ rfpId, token, onComplete, onError }: Props) {
           onComplete();
         } else if (r.status === 'failed') {
           clearInterval(interval);
-          onError('Matching failed');
+          onError(r.extraction?.error ? `Reading the tender failed: ${r.extraction.error}` : 'Matching failed');
         }
       } catch (e) {
         clearInterval(interval);

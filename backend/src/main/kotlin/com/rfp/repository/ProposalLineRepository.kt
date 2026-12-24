@@ -11,5 +11,9 @@ interface ProposalLineRepository : JpaRepository<ProposalLine, Long> {
 
     @Transactional
     @Modifying
+    fun deleteByLineId(lineId: Long)
+
+    @Transactional
+    @Modifying
     fun deleteByProposalId(proposalId: Long)
 }

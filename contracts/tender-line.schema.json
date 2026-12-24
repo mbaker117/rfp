@@ -31,9 +31,11 @@
         { "type": "null" },
         {
           "type": "object",
-          "required": ["value", "unit", "confidence", "source_span"],
+          "required": ["value", "unit", "confidence"],
+          "anyOf": [{ "required": ["source_span"] }, { "$ref": "#/$defs/statedByHuman" }],
           "additionalProperties": false,
           "properties": {
+            "provenance": { "$ref": "#/$defs/provenance" },
             "value": { "type": "number", "exclusiveMinimum": 0 },
             "unit": { "type": ["string", "null"], "description": "As printed ('No.', 'm', 'set'); normalisation happens later, against unit_conversion." },
             "confidence": { "$ref": "#/$defs/confidence" },
@@ -142,6 +144,15 @@
     }
   },
   "$defs": {
+    "provenance": {
+      "description": "Who stated the value: read from the document, or entered by a reviewer (§5.1 E6). Only a reviewer's value may lack a span, because the reviewer is its source.",
+      "enum": ["document", "human"],
+      "default": "document"
+    },
+    "statedByHuman": {
+      "properties": { "provenance": { "const": "human" } },
+      "required": ["provenance"]
+    },
     "confidence": {
       "description": "0-1. A model's self-reported confidence is only useful once calibrated against the harness (§9), so it is recorded, never trusted as a threshold on its own.",
       "type": "number",
@@ -195,9 +206,11 @@
     },
     "extractedAttribute": {
       "type": "object",
-      "required": ["name", "value", "confidence", "source_span"],
+      "required": ["name", "value", "confidence"],
+      "anyOf": [{ "required": ["source_span"] }, { "$ref": "#/$defs/statedByHuman" }],
       "additionalProperties": false,
       "properties": {
+        "provenance": { "$ref": "#/$defs/provenance" },
         "name": {
           "description": "snake_case attribute key, matching an attribute_def for the class where one exists.",
           "type": "string",

@@ -24,7 +24,7 @@ data class CatalogDiff(
     /** Null for a product that did not exist before this run. */
     val productId: Long? = null,
 
-    @Enumerated(EnumType.STRING)
+    @Convert(converter = DiffChangeConverter::class)
     @Column(nullable = false)
     val change: Change,
     /** The attribute's name, or null when the change is to the product as a whole. */
@@ -35,7 +35,7 @@ data class CatalogDiff(
     val oldProvenance: String? = null,
     val newProvenance: String? = null,
 
-    @Enumerated(EnumType.STRING)
+    @Convert(converter = DiffResolutionConverter::class)
     @Column(nullable = false)
     val resolution: Resolution = Resolution.PENDING,
     val resolvedBy: UUID? = null,

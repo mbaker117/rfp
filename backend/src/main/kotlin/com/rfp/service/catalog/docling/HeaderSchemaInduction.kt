@@ -84,8 +84,9 @@ class HeaderSchemaInduction(
 
         // One call for all of them together, not one per header: the model sees the whole header row, which is
         // also the context that makes an ambiguous header readable.
-        if (unmapped.isNotEmpty() && proposer != null) {
-            val proposals = runCatching { proposer.propose(unmapped) }
+        val mappingProposer = proposer
+        if (unmapped.isNotEmpty() && mappingProposer != null) {
+            val proposals = runCatching { mappingProposer.propose(unmapped) }
                 .onFailure { log.warn("Header mapping proposal failed: {}", it.message) }
                 .getOrDefault(emptyMap())
             proposals.forEach { (header, attribute) ->

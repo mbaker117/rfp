@@ -26,7 +26,7 @@ data class Document(
     val contentType: String? = null,
     val byteSize: Long,
     val pages: Int? = null,
-    @Enumerated(EnumType.STRING)
+    @Convert(converter = DocumentKindConverter::class)
     @Column(nullable = false)
     val kind: Kind,
     /** The publisher's own edition label, where the file states one; §4.3 diffs editions against each other. */

@@ -82,7 +82,7 @@ Exit: §4.4 acceptance criteria met on the pilot principal (≥95% classified, �
 | P1.1 | `product_attribute` with per-value provenance, `source_anchor`, `value_canonical`, `confidence`, precedence merge | §3, rule 4 | **DONE** — V16 tenancy (`@TenantId` on every scoped entity), V17 `product_attribute` with DB-enforced invariants, `AttributeMerge` precedence. RLS deferred, see Product decisions |
 | P1.2 | Source tiers T0 (distributor file defines the SKU universe), T1/T2 (BMEcat/FAB-DIS/Icecat), decoder packs with ≥30-case suites | §4.1 | **PARTIAL** — T0 price-list parser, T1 BMEcat-ETIM mapper (XXE-hardened, unknown ETIM codes staged not guessed), T2 decoder engine with the Schneider ComPacT NSX pack (39 cases, suite enforced at load). FAB-DIS, Icecat and GUDID mappers are not written; no real T0 file has been loaded |
 | P1.3 | A2 triage (text coverage, table density, language, rotation → route) | §4.2 | **DONE** — `DocumentTriage`, deterministic. A page with no text is routed by whether it carries an *image*: a scan needs vision, a blank page needs nothing, and character count alone cannot tell them apart |
-| P1.4 | A3 T3 parse with cell anchors and header schema induction | §4.2 | **DONE (client and induction); UNVERIFIED against a live service** — `DoclingClient` calls self-hosted `docling-serve` (added to `docker-compose.yml`, no hosted default anywhere), `HeaderSchemaInduction` maps headers lexicon-first and asks a model **once per document** for the rest. Tests run against a recorded DoclingDocument response; nothing here can start the container, so the mapping is verified and a real Docling build's output is not |
+| P1.4 | A3 T3 parse with cell anchors and header schema induction | §4.2 | **DONE, in the ingest path, verified against docling-serve 1.43** — `CatalogAnchorService` anchors every imported spec to its table cell, or to its page when the cell is unclear. Docling supplies anchors, not values: see *Docling, measured* below. `HeaderSchemaInduction` is built but not used as a source of products, for the same reason |
 | P1.5 | A6 deterministic validators (plausibility bounds, required-attribute completeness, MPN format, cross-field consistency, anchor presence) | §4.2 | **DONE** — `CatalogValidator`, no LLM (§8.1 code-only row). Several tests pin down what must *not* be flagged, since "the reviewer touches only flagged records" fails equally in both directions |
 | P1.6 | A7 review queue + reviewer UI with rendered source crop | §4.2 | **DONE** — `CatalogReviewService` + `/admin/catalog-review` (keyboard-first, §13E) + `SourceCropRenderer`. Needed §4.2 **A1** as well: `DocumentStore` content-addresses source files (V19 `document`), because until now a catalog was parsed and discarded and every anchor pointed at a file nobody kept |
 | P1.7 | A8 publish: precedence merge, version increment, index refresh | §4.2 | **DONE (merge and diffs)** — `CatalogPublisher` applies the precedence merge and raises `catalog_diff` rows (V18); a refusal that agrees with the catalog raises nothing, because a queue of non-events trains reviewers to ignore it. Index refresh waits on the indexes (P3) |
@@ -139,14 +139,43 @@ exists, so §4.4 cannot pass. See *P1 exit criterion: not reachable from here* a
 before a second tenant is onboarded; and GitHub Actions is still refusing to start jobs because the account is
 billing-locked, so every PR in this session was merged on local test results alone.
 
+### Docling, measured (2026-12-24)
+
+Run against `docling-serve-cpu:v1.43.0` on pages of the Grainger catalog. The recorded response the client was
+first written against was wrong in ways only a live server shows: the synchronous endpoint gives up after 120
+seconds, cell boxes are measured from the top of the page and not the bottom, and the table option is called
+`table_mode`. All three are fixed.
+
+**Markdown tables against the plain text we send now.** Same instructions, same small model (Claude Haiku), only
+the format differs. Scored on five printed fields per product (model number, RPM, voltage, amps, efficiency) for
+the rows a script could read unambiguously off the page.
+
+| Page | Format | Input tokens | Values right | Products fully right |
+|---|---|---|---|---|
+| 17 | plain text | 4,777 | 360/370 | 64/74 |
+| 17 | Docling Markdown (fast; accurate failed) | 13,043 | 253/370 | 21/74 |
+| 19 | plain text | 5,119 | 156/160 | 28/32 |
+| 19 | Docling Markdown (accurate) | 7,389 | 146/160 | 20/32 |
+
+**Not adopted**: it costs more and gets more wrong. Two pages and one model is a small sample, and token counts use
+OpenAI's `o200k_base` tokenizer as a stand-in; but the cause is visible in the Markdown itself, where values sit in
+a neighbouring product's row, and no model can undo that. A catalog with ruled tables could turn out differently,
+so measure again before assuming this holds for another principal.
+
+**Speed.** One to seven minutes per dense page on a CPU, depending on load, so a 200-page import has its products
+in minutes and its cell anchors hours later. A GPU build would change that. The accurate model also gave up on
+three of five pages (1,024-step decode limit); those are retried with the fast one.
+
 ### What P1 did not build
 
 - ~~P1.4's Docling-based T3 parse with cell anchors~~ — **built**: `DoclingClient` against self-hosted
   `docling-serve`, now a service in `docker-compose.yml`, with no hosted default anywhere in the code because
-  §4.2 A3 requires that catalogs never leave Specta infrastructure. Still **unverified against a running
-  container** — nothing in this environment can start one, so the response mapping is tested against a recorded
-  DoclingDocument and a real build's output is not. Wiring it into the ingest path, and backfilling anchors on
-  the products already parsed without them, both remain.
+  §4.2 A3 requires that catalogs never leave Specta infrastructure. Wired into the ingest path and verified against a
+  running container; see *Docling, measured*. Products imported before this have no anchors until their catalog is
+  uploaded again, which reads the model's answers from the chunk cache and so costs nothing.
+- **A reviewed value does not reach the matcher.** Review writes `product_attribute`, and the matcher still reads
+  `product.attributes`, which the next import overwrites. This was invisible while the table was empty; it belongs
+  with P3.1, which moves the matcher onto the attribute rows.
 - ~~The reviewer UI (P1.6)~~ — **done**, together with A1 document storage, which it turned out to require: the crop needs
   the original file, and nothing was keeping one.
 - **The embedding rung of A5** (P1.8), which needs pgvector and an embedding model.

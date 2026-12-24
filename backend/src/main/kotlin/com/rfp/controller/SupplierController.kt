@@ -202,7 +202,7 @@ class SupplierController(
         val ext = file.originalFilename?.substringAfterLast('.', "")?.lowercase() ?: "bin"
         if (ext !in setOf("pdf", "docx", "doc", "xlsx", "xls"))
             return ResponseEntity.badRequest().body(mapOf("error" to "Unsupported file type"))
-        catalogIngestService.ingestFile(id, file.bytes, ext, kind)
+        catalogIngestService.ingestFile(id, file.bytes, ext, kind, file.originalFilename)
         return ResponseEntity.ok(mapOf("supplierId" to id, "status" to "ingest_started"))
     }
 

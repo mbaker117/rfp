@@ -8,24 +8,34 @@ package com.rfp.service
 object CatalogChunker {
     private const val PAGE_BREAK = '\u000C'
 
-    fun chunk(text: String, maxChars: Int): List<String> {
+    /** A chunk and the pages (1-based) its text came from, which is where its products' anchors have to point. */
+    data class Chunk(val text: String, val pages: IntRange)
+
+    fun chunk(text: String, maxChars: Int): List<String> = chunkWithPages(text, maxChars).map { it.text }
+
+    fun chunkWithPages(text: String, maxChars: Int): List<Chunk> {
         require(maxChars > 0) { "maxChars must be positive" }
         val units = text.split(PAGE_BREAK)
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .flatMap { page -> if (page.length <= maxChars) listOf(page) else splitLines(page, maxChars) }
+            .mapIndexed { index, page -> index + 1 to page.trim() }
+            .filter { (_, page) -> page.isNotEmpty() }
+            .flatMap { (number, page) ->
+                (if (page.length <= maxChars) listOf(page) else splitLines(page, maxChars)).map { number to it }
+            }
 
-        val chunks = mutableListOf<String>()
+        val chunks = mutableListOf<Chunk>()
         val current = StringBuilder()
-        for (unit in units) {
+        var firstPage = 0
+        var lastPage = 0
+        for ((page, unit) in units) {
             if (current.isNotEmpty() && current.length + 1 + unit.length > maxChars) {
-                chunks.add(current.toString())
+                chunks.add(Chunk(current.toString(), firstPage..lastPage))
                 current.clear()
             }
-            if (current.isNotEmpty()) current.append('\n')
+            if (current.isEmpty()) firstPage = page else current.append('\n')
             current.append(unit)
+            lastPage = page
         }
-        if (current.isNotEmpty()) chunks.add(current.toString())
+        if (current.isNotEmpty()) chunks.add(Chunk(current.toString(), firstPage..lastPage))
         return chunks
     }
 

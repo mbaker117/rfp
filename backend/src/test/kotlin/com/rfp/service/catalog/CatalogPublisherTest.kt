@@ -179,4 +179,25 @@ class CatalogPublisherTest {
 
         assertThat(outcome.diffs.single().field).isEqualTo("attr:9")
     }
+
+    @Test
+    fun `reading the same value again with its cell adds the cell, and asks nobody to review it`() {
+        val existing = listOf(attr(1, num = "25", id = 11))
+        val withCell = attr(1, num = "25").copy(sourceAnchor = """{"page":3,"bbox":[1.0,2.0,3.0,4.0]}""", sourceSpan = "25 kA", sourceDocumentId = 5)
+
+        val outcome = publisher.publish(7, existing, listOf(withCell), attributeNames = names)
+
+        assertThat(outcome.toWrite.single().id).isEqualTo(11)
+        assertThat(outcome.toWrite.single().sourceAnchor).contains("bbox")
+        assertThat(outcome.toWrite.single().sourceDocumentId).isEqualTo(5)
+        assertThat(outcome.diffs).isEmpty()
+        assertThat(outcome.changed).isFalse()
+    }
+
+    @Test
+    fun `a page-only anchor does not replace a cell`() {
+        val existing = listOf(attr(1, num = "25", id = 11).copy(sourceAnchor = """{"page":3,"bbox":[1.0,2.0,3.0,4.0]}"""))
+
+        assertThat(publisher.publish(7, existing, listOf(attr(1, num = "25")), attributeNames = names).toWrite).isEmpty()
+    }
 }

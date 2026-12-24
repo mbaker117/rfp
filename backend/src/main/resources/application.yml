@@ -102,8 +102,11 @@ rfp:
     # Self-hosted Docling for T3 table parsing (§4.2 A3). Blank = unavailable, and deliberately so: there is no
     # hosted fallback, because a catalog must never leave Specta infrastructure. docker-compose runs it on 5001.
     base-url: ${RFP_DOCLING_BASE_URL:}
-    # A 200-page catalog takes minutes; the read timeout covers a whole document.
-    timeout-seconds: ${RFP_DOCLING_TIMEOUT_SECONDS:300}
+    # How long one conversion may take, polling included. A dense catalog page takes one to several minutes on a CPU.
+    timeout-seconds: ${RFP_DOCLING_TIMEOUT_SECONDS:900}
+    # Pages per conversion. Only pages that hold a product are sent, cut out of the file, so an outage or a page
+    # Docling cannot read costs this many pages their cell anchors and no more.
+    pages-per-call: ${RFP_DOCLING_PAGES_PER_CALL:1}
   documents:
     # Where registered source files are kept (§4.2 A1). The reviewer's source crop is rendered from these, so
     # losing the directory means losing every anchor's evidence, not just some cache.

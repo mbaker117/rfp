@@ -18,5 +18,9 @@ frontend/out/
 .env.*
 !.env.example
 
+# Registered source files (rfp.documents.dir)
+documents/
+!backend/src/**/documents/
+
 # Local run/debug output
 *.log

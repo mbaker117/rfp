@@ -73,7 +73,7 @@ data class ProductAttribute(
     val unit: String? = null,
     val valueCanonical: BigDecimal? = null,
 
-    @Enumerated(EnumType.STRING)
+    @Convert(converter = ProvenanceConverter::class)
     @Column(nullable = false)
     val provenance: Provenance,
     val confidence: Float = 1.0f,

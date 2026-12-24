@@ -186,6 +186,19 @@ Note what is deliberately *not* flagged: an attribute with no `attribute_def` is
 
 The embedding-centroid rung §4.2 A5 specifies is **missing** — it needs pgvector and an embedding model — so lexical ranking stands in for it. The doctrine violation was the free-texting, not the ranking quality, so the mechanism is right from today and the ranking improves when embeddings land.
 
+**A8 publish and the §4.4 gate** (`CatalogPublisher`, `AcceptanceGate`).
+
+`CatalogPublisher` is where `AttributeMerge`'s decision takes effect and where a refusal becomes a visible `catalog_diff` row (V18) rather than a silent no-op. Deliberately a pure function over its inputs — given the existing attributes and the candidates it returns the writes, the diffs and the counts, so the rule that decides what a product *is* stays testable without a database.
+
+Three judgements about the review queue's signal-to-noise, each of which matters more than it looks:
+- A lower-precedence source that **agrees** with the catalog raises no diff. Agreement is good news, and filing it as a review item trains reviewers to ignore the queue.
+- A source contradicting a **human-verified** value raises `conflict_with_verified`, which §4.2 A8 makes mandatory resolution — a source contradicting a person is either a bad source or a changed product, and only a person can say which.
+- A **new product** gets one diff, not one per attribute. Every attribute of a new product is new, and a diff each would bury the changes that matter.
+
+A product the new edition does not list is proposed `obsolete`, **never deleted** (§4.3): a historical tender references it, and deleting it would break the quote that quoted it.
+
+`AcceptanceGate` computes §4.4's per-principal criteria. Three are computable; **the audited attribute error is not** — §4.4 wants a person checking 100 records against source PDFs — so the gate reports it as *unmeasured* and refuses to pass. A gate that reads "three of four met, one unmeasured" as a pass is not a gate. An audit of fewer than 100 records is reported insufficient rather than extrapolated, because an error rate from twelve records cannot distinguish 1% from 8%. An empty catalog is **not** 100% classified, so 0/0 fails rather than passing vacuously.
+
 ### Evaluation harness (`com.rfp.harness`, `/fixtures`, `/contracts`)
 
 The spec makes the harness central — §10: *phases are gated by harness numbers, not vibes* — so it is production code, not a test utility, and runs on every build.
@@ -206,7 +219,7 @@ Stateless JWT (jjwt), BCrypt hashes, `app_user` table. `JwtUtil.generateToken(us
 
 ### Database
 
-Flyway owns the schema (`ddl-auto: validate`) — every column change needs a new `V{N}__description.sql`. V1/V2 created the original `company`/`instrument` tables; **V3 (`specta_schema`) introduced the current model** and V8–V10 added the crawl tables and product identity key, V11 the catalog chunk cache, V12 an index for item-number matching, V13 spec-name aliases, V14 the `llm_call` telemetry table, and V15 `tender.budget_usd`. JSON attribute bags (`product.attributes`, `tender_line.attributes`) are `jsonb` columns mapped as `String` with `@JdbcTypeCode(SqlTypes.JSON)`.
+Flyway owns the schema (`ddl-auto: validate`) — every column change needs a new `V{N}__description.sql`. V1/V2 created the original `company`/`instrument` tables; **V3 (`specta_schema`) introduced the current model** and V8–V10 added the crawl tables and product identity key, V11 the catalog chunk cache, V12 an index for item-number matching, V13 spec-name aliases, V14 the `llm_call` telemetry table, V15 `tender.budget_usd`, V16 tenancy, V17 `product_attribute`, and V18 `catalog_diff`. JSON attribute bags (`product.attributes`, `tender_line.attributes`) are `jsonb` columns mapped as `String` with `@JdbcTypeCode(SqlTypes.JSON)`.
 
 ### Frontend
 

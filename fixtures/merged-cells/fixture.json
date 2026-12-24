@@ -1,0 +1,25 @@
+{
+  "slug": "merged-cells",
+  "nasty": "merged cells",
+  "notes": "A2:A4 and A5:A6 are merged, so the class ('MCCB', 'Contactor') is written once and the rows beneath it read as blank. A reader that takes each row on its own loses the class for rows 3, 4 and 6 — and a line with no class cannot be matched at all, so it becomes a NOT_FOUND rather than a visible error. Row 7 is a section heading that must be skipped, not extracted: line coverage counts a skip as accounted for, so dropping it silently and skipping it deliberately have to be distinguishable.",
+  "requires": [],
+  "document": {
+    "kind": "xlsx",
+    "sheets": [
+      {
+        "name": "BOQ-Electrical",
+        "merges": ["A2:A4", "A5:A6"],
+        "rows": [
+          ["Item type", "Item", "Description", "Qty", "Unit"],
+          ["MCCB", "2.1", "4 pole, 63 A, 25 kA breaking capacity", "24", "No."],
+          [null, "2.2", "4 pole, 100 A, 25 kA breaking capacity", "12", "No."],
+          [null, "2.3", "3 pole, 160 A, 36 kA breaking capacity", "6", "No."],
+          ["Contactor", "2.4", "3 pole, 25 A, 230 V AC coil", "40", "No."],
+          [null, "2.5", "3 pole, 40 A, 230 V AC coil", "18", "No."],
+          ["SECTION 3 - LIGHTING", null, null, null, null],
+          ["Luminaire", "3.1", "LED panel, 600x600 mm, 36 W, IP40", "120", "No."]
+        ]
+      }
+    ]
+  }
+}

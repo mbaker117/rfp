@@ -1,0 +1,163 @@
+name: CI
+
+# Spec §9: the harness runs on every PR touching prompts, models, retrieval or pipeline code, and regression
+# gates block merge. This runs it on every PR and every push to master instead of filtering by path — a path
+# filter can only ever be wrong in the direction of missing something, and the harness costs seconds because the
+# stub pipeline makes no model call.
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+# A new push supersedes the previous run on the same branch; master runs are never cancelled.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend tests and harness gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+          cache: maven
+
+      # The whole suite, which includes HarnessGateTest: the §9 regression gate is an ordinary test, so a
+      # regression fails here and in a local `mvn test` alike, rather than only in CI.
+      - name: Backend tests
+        working-directory: backend
+        run: mvn -B --no-transfer-progress test
+
+      # Uploaded whether or not the gates passed: the report is how a failure is diagnosed, so withholding it on
+      # failure would withhold it exactly when it is needed.
+      - name: Upload harness report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-report
+          path: |
+            backend/target/harness/report.json
+            backend/target/harness/*/source.*
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload surefire reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: backend/target/surefire-reports/
+          retention-days: 14
+
+  frontend:
+    name: Frontend tests and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+
+      - name: Lint
+        working-directory: frontend
+        run: npm run lint
+
+      - name: Tests
+        working-directory: frontend
+        run: npm test -- --watchAll=false
+
+      # `npm run build` is the type-check: a type error that tsc catches and jest does not would otherwise reach
+      # master.
+      - name: Build
+        working-directory: frontend
+        run: npm run build
+
+  migrations:
+    name: Flyway migrations apply to a real Postgres
+    runs-on: ubuntu-latest
+    # ddl-auto is `validate`, so a migration that does not match the entities breaks startup rather than a test.
+    # Nothing else in this repo verifies that, and the unit tests never touch a database.
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: rfp
+          POSTGRES_PASSWORD: rfp
+          POSTGRES_DB: rfp
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+          cache: maven
+
+      - name: Package
+        working-directory: backend
+        run: mvn -B --no-transfer-progress -DskipTests package
+
+      # Booting is the test. Flyway applies every migration on startup and `ddl-auto: validate` then refuses to
+      # start if the entities disagree with the schema, so this one step covers both — and it is the only thing
+      # in the repo that proves the Spring bean graph resolves at all.
+      #
+      # A 401 counts as up: /actuator/health is behind `authenticated()` and loosening production security for a
+      # CI convenience would be the wrong trade. Any HTTP answer means the context started and the port is bound;
+      # a context failure exits the process instead, which the liveness check below catches.
+      - name: Start the application and check the context comes up
+        working-directory: backend
+        env:
+          JWT_SECRET: ci-only-secret-at-least-32-characters-long
+          RFP_LLM_API_KEY: ci-placeholder-no-call-is-made
+        run: |
+          java -jar target/*.jar --server.port=8080 > app.log 2>&1 &
+          APP_PID=$!
+          for i in $(seq 1 60); do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/actuator/health || true)
+            if [ "$CODE" = "200" ] || [ "$CODE" = "401" ]; then
+              echo "Application context started (HTTP $CODE)"
+              kill $APP_PID
+              exit 0
+            fi
+            if ! kill -0 $APP_PID 2>/dev/null; then
+              echo "Application exited before serving a request:"
+              tail -100 app.log
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "Application did not answer within 120s:"
+          tail -100 app.log
+          kill $APP_PID 2>/dev/null
+          exit 1
+
+      - name: Upload application log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-log
+          path: backend/app.log
+          retention-days: 14

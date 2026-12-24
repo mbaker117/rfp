@@ -1,0 +1,40 @@
+{
+  "slug": "stamps-watermarks",
+  "nasty": "stamps/watermarks",
+  "notes": "Two pages under a diagonal watermark, plus a consultant's approval stamp rendered as text in the page furniture. Watermark text interleaves with the body text in the extracted character stream, so the known failure is a quantity reading as 'DRAFT24' or a description carrying 'NOT FOR CONSTRUCTION' as if it were a specification. The stamp text is also not a requirement line: 'APPROVED FOR TENDER' and the engineer's name are page furniture and must be skipped. Page 2's watermark says SUPERSEDED, which is information about the document rather than about any line - if it were acted on it belongs in a document-level flag, never in a line's attributes.",
+  "requires": [],
+  "document": {
+    "kind": "pdf",
+    "pages": [
+      {
+        "watermark": "DRAFT",
+        "lines": [
+          "AQABA LOGISTICS HUB - ELECTRICAL BILL OF QUANTITIES",
+          "SECTION 10 - SMALL POWER                                      Page 1 of 2",
+          "",
+          "APPROVED FOR TENDER - Eng. Samir Haddad, P.Eng. - 14 Nov 2026",
+          "NOT FOR CONSTRUCTION",
+          "",
+          "Item      Description                                        Qty     Unit",
+          "-------------------------------------------------------------------------",
+          "10.1      Socket outlet, 13 A switched, twin, white moulded  240     No.",
+          "10.2      Socket outlet, 13 A switched, single, white        160     No.",
+          "10.3      Socket outlet, 16 A industrial, IP44, 3 pin        35      No.",
+          "10.4      Fused connection unit, 13 A, switched, with neon   48      No."
+        ]
+      },
+      {
+        "watermark": "SUPERSEDED",
+        "lines": [
+          "SECTION 10 - SMALL POWER (continued)                          Page 2 of 2",
+          "",
+          "10.5      Isolator switch, 20 A, double pole, IP66           22      No.",
+          "10.6      Floor box, 3 compartment, brushed steel lid        18      No.",
+          "10.7      Cable trunking, PVC, 100 x 50 mm, with lid         180     m",
+          "",
+          "APPROVED FOR TENDER - Eng. Samir Haddad, P.Eng. - 14 Nov 2026"
+        ]
+      }
+    ]
+  }
+}

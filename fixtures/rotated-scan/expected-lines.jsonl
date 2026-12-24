@@ -1,0 +1,8 @@
+// Golden labels for rotated-scan. Written now although the fixture is UNSUPPORTED (no OCR), so that the day OCR
+// lands it starts scoring immediately instead of needing labels written under time pressure.
+{"line_no": "11.1", "class_name": "Medical Gas Outlet", "description": "Oxygen outlet, BS 5682, flush mounted", "qty": 64, "qty_unit": "No.", "attributes": {"gas": "oxygen", "standard": "BS 5682", "mounting": "flush"}}
+{"line_no": "11.2", "class_name": "Medical Gas Outlet", "description": "Medical air 4 bar outlet, BS 5682", "qty": 48, "qty_unit": "No.", "attributes": {"gas": "medical air", "pressure_bar": 4, "standard": "BS 5682"}}
+{"line_no": "11.3", "class_name": "Medical Gas Outlet", "description": "Vacuum outlet, BS 5682, flush mounted", "qty": 52, "qty_unit": "No.", "attributes": {"gas": "vacuum", "standard": "BS 5682", "mounting": "flush"}}
+{"line_no": "11.4", "class_name": "Medical Gas Outlet", "description": "Nitrous oxide outlet, BS 5682", "qty": 12, "qty_unit": "No.", "attributes": {"gas": "nitrous oxide", "standard": "BS 5682"}}
+{"line_no": "11.5", "class_name": "Area Valve Service Unit", "description": "Area valve service unit, 2 gas, with gauges", "qty": 8, "qty_unit": "No.", "attributes": {"gas_services": 2}}
+{"line_no": "11.6", "class_name": "Medical Gas Alarm Panel", "description": "Medical gas alarm panel, 4 gas, addressable", "qty": 4, "qty_unit": "No.", "attributes": {"gas_services": 4, "addressable": true}}

@@ -1,0 +1,23 @@
+{
+  "slug": "arabic-indic-digits",
+  "nasty": "Arabic-Indic digits",
+  "notes": "An Arabic BOQ, right-to-left, with quantities and ratings written in Arabic-Indic numerals (٠١٢٣٤٥٦٧٨٩). These are digits, not text: '٢٤' is 24, and a pipeline that leaves them as a string produces a quantity of zero or none at all, which means the proposal under-orders. Row 5.3 mixes both digit sets in one cell ('٤ x 16 mm2'), which is normal in Jordanian tenders and must not be treated as garbled. Row 5.5 has an Arabic decimal separator (٢٫٥ with U+066B), which is not a thousands separator — reading it as 25 would be a tenfold error in the wrong direction.",
+  "requires": [],
+  "document": {
+    "kind": "xlsx",
+    "sheets": [
+      {
+        "name": "جدول الكميات",
+        "rtl": true,
+        "rows": [
+          ["البند", "الوصف", "الكمية", "الوحدة"],
+          ["٥٫١", "قاطع تيار مصبوب ٤ أقطاب ٦٣ أمبير", "٢٤", "عدد"],
+          ["٥٫٢", "قاطع تيار مصبوب ٣ أقطاب ١٦٠ أمبير", "٦", "عدد"],
+          ["٥٫٣", "كابل نحاس ٤ x 16 mm2", "٢٥٠", "متر"],
+          ["٥٫٤", "لوحة إنارة LED ٣٦ واط", "١٢٠", "عدد"],
+          ["٥٫٥", "كابل تحكم ٢٫٥ مم٢", "٦٠٠", "متر"]
+        ]
+      }
+    ]
+  }
+}

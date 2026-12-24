@@ -1,0 +1,27 @@
+{
+  "slug": "mixed-units",
+  "nasty": "mixed units",
+  "notes": "One sheet, four unit systems. Pipe sizes in inches and millimetres in adjacent rows; a duct rating in CFM against another in m3/h; a cable size in AWG against one in mm2; a temperature in F against one in C. The golden values are all in the canonical unit, because a matcher comparing 4 in against 100 mm as numbers would call 4 smaller than 100. Row 4.4 states 1 1/2\" as a catalog fraction, which SpecNumbers.parse must read as 1.5 and not as 1. Row 4.6 gives a dual rating 115/230 V, which is deliberately NOT a number: it is two ratings, and resolving it to either one invents a requirement.",
+  "requires": [],
+  "document": {
+    "kind": "xlsx",
+    "sheets": [
+      {
+        "name": "Mechanical",
+        "rows": [
+          ["Item", "Description", "Qty", "Unit"],
+          ["4.1", "Galvanised steel pipe, 4 in diameter, Schedule 40", "60", "m"],
+          ["4.2", "Galvanised steel pipe, 100 mm diameter, Schedule 40", "45", "m"],
+          ["4.3", "Inline duct fan, 600 CFM at 0.5 in w.g.", "8", "No."],
+          ["4.4", "Copper pipe, 1 1/2\" diameter, Type L", "30", "m"],
+          ["4.5", "Axial fan, 1020 m3/h, 125 Pa", "4", "No."],
+          ["4.6", "Circulation pump, 115/230 V, single phase", "2", "No."],
+          ["4.7", "Control cable, 12 AWG, 600 V", "200", "m"],
+          ["4.8", "Control cable, 4 mm2, 600 V", "150", "m"],
+          ["4.9", "Immersion thermostat, range 40 to 180 F", "6", "No."],
+          ["4.10", "Immersion thermostat, range 5 to 82 C", "6", "No."]
+        ]
+      }
+    ]
+  }
+}

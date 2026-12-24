@@ -43,7 +43,7 @@ open class TenderExtractionService(
         try {
             val rawText = docParser.extractText(bytes, fileType)
             // Tag the calls so llm_call rolls up to cost per tender (§8.2).
-            llmService.withTender(tenderId) { runExtraction(tender, rawText) }
+            llmService.withTender(tenderId, tender.budgetUsd) { runExtraction(tender, rawText) }
             // C6: chain extraction → matching automatically
             matchingService.matchAsync(tenderId)
         } catch (e: Exception) {

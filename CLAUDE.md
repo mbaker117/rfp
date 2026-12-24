@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Summary
 
-Jordan-focused procurement platform ("Specta"). Users upload a tender/RFP document (PDF/Word/Excel); an LLM extracts requirement lines, a deterministic engine matches them against per-supplier product catalogs, and the system generates three ranked proposal variants plus PDF/XLSX exports. Supplier catalogs are populated either by uploading a catalog file or by crawling the supplier website.
+Jordan-focused procurement platform ("Specta"). Users upload a tender/RFP document (PDF/Word/Excel); an LLM extracts requirement lines, a deterministic engine matches them against per-supplier product catalogs, and the system generates three ranked proposal variants plus PDF/XLSX exports. Supplier catalogs are populated by uploading a catalog file. A website crawler exists but is **switched off** (`rfp.crawler.enabled`, default `false`) by the product decision of 2026-12-24 — see `docs/specta-build-plan.md`.
 
 Jordan defaults are constraints, not suggestions: JOD currency fallback, Arabic/UTF-8 throughout.
 
@@ -57,7 +57,7 @@ docker compose up --build        # postgres + backend + frontend
 docker compose up db -d          # just Postgres (rfp/rfp/rfp on 5432) for local dev
 ```
 
-Env vars (`.env` in repo root, see `.env.example`): `JWT_SECRET` (≥32 chars), `RFP_LLM_PROVIDER` (`anthropic`|`openai`|`deepseek`), and a key per provider — `RFP_LLM_ANTHROPIC_API_KEY`, `RFP_LLM_OPENAI_API_KEY`, `RFP_LLM_DEEPSEEK_API_KEY` — so all three can stay set and switching provider is one line. `RFP_LLM_API_KEY` serves whichever provider has no key of its own. `RFP_LLM_MODEL` and `RFP_LLM_BASE_URL` are optional; blank means the provider's default (`claude-sonnet-4-6` / `gpt-5-mini` / `deepseek-flash`).
+Env vars (`.env` in repo root, see `.env.example`): `JWT_SECRET` (≥32 chars), `RFP_LLM_PROVIDER` (`anthropic`|`openai`|`deepseek`), and a key per provider — `RFP_LLM_ANTHROPIC_API_KEY`, `RFP_LLM_OPENAI_API_KEY`, `RFP_LLM_DEEPSEEK_API_KEY` — so all three can stay set and switching provider is one line. `RFP_LLM_API_KEY` serves whichever provider has no key of its own. `RFP_LLM_MODEL` and `RFP_LLM_BASE_URL` are optional; blank means the provider's default (`claude-sonnet-4-6` / `gpt-5-mini` / `deepseek-flash`). `RFP_CRAWLER_ENABLED` (default `false`) switches the website crawler on; the frontend mirror is `NEXT_PUBLIC_CRAWLER_ENABLED`. `RFP_LLM_CATALOG_BUDGET_USD` caps spend per catalog import (0 = off); a tender's own ceiling is its `budget_usd` column.
 
 Admin access is granted by editing the DB directly, then re-logging in (the role is a JWT claim):
 `UPDATE app_user SET role = 'ADMIN' WHERE username = '...';`
@@ -77,7 +77,7 @@ Browser → Next.js (3000) → Spring Boot (8080) → PostgreSQL (5432)
 **A. Catalog ingestion → `product` rows** (per supplier)
 
 1. *File upload* — `POST /suppliers/{id}/catalog/upload` → `CatalogIngestService.ingestFile` (`@Async`) → `DocumentParsingService` (each PDF page ends with a form feed) → `CatalogChunker` splits the text into `rfp.catalog.chunk-chars` chunks → `LlmService.parseCatalogBatch` per chunk (`rfp.catalog.parallelism` concurrent calls, capped at `rfp.catalog.max-chunks`) → `UnitNormalizationService` → upsert `product` + `product_price` (+ `product_price_history` on price change) matched by `attributes.item_no`, then `mpn`, and by name only when a product has neither (catalog names are generic), saved in document order with per-chunk progress in `catalog_ingest.step_log`. A chunk whose answer hits the output limit (`rfp.llm.max-tokens`; `LlmClient.callDetailed` reports the provider stop reason) is continued: the same whole chunk is sent again with the item numbers already extracted, up to 8 calls, so table headings stay in view. Complete chunk results are cached in `catalog_chunk_cache` (key: `sha256(CATALOG_PROMPT_VERSION | model | chunk text)`), so re-uploading a catalog skips unchanged chunks — bump `CATALOG_PROMPT_VERSION` in `LlmService.kt` whenever the catalog prompt changes. A failed chunk is skipped; a 400/401/403 LLM error or 3 consecutive failures stop the run. Only a complete, failure-free run marks this supplier's unseen products `is_stale`, **except** crawler-discovered ones (`canonicalSourceUrl != null`).
-2. *Website crawl* — `POST /suppliers/{id}/catalog/scrape` → `CrawlCoordinator.enqueue` when the supplier has an `officialWebsite`, else the legacy `ScrapeService` path.
+2. *Website crawl* — **off by default.** `POST /suppliers/{id}/catalog/scrape` → `CrawlCoordinator.enqueue` when the supplier has an `officialWebsite`, else the legacy `ScrapeService` path. While `rfp.crawler.enabled` is `false` the endpoint answers 409 and nothing fetches a page (see *The crawler switch* below).
 
 **B. Tender processing → report + proposals**
 
@@ -92,6 +92,7 @@ controller/   Auth, Supplier, Rfp, Proposal, Crawl, Admin
 service/
   LlmClient.kt / AnthropicLlmClient.kt / OpenAiLlmClient.kt   @ConditionalOnProperty on rfp.llm.provider
   LlmService.kt              all prompts + JSON parsing + response-size guards
+  llm/                       model router: routes, client factory, budget breaker, call telemetry
   DocumentParsingService.kt  PDF/Word/Excel → text
   CatalogIngestService.kt    catalog file → products (@Async)
   TenderExtractionService.kt tender file → lines, then chains to matching (@Async)
@@ -121,6 +122,14 @@ Invariants enforced in code (do not relax them, and never let LLM output overrid
 
 The legacy path still exists behind `rfp.scraper.adaptive-enabled` (`true` in `application.yml` and as the `@Value` default in `ScrapeService`/`CatalogRefreshJob`; set it to `false` to fall back to the inline Playwright scrape). Do not delete the legacy Playwright code during rollout.
 
+#### The crawler switch
+
+Crawling supplier websites to discover products is a non-goal of the build spec (§11), and the product decision of 2026-12-24 was to **stop running the crawler without removing it**: `rfp.crawler.enabled` (env `RFP_CRAWLER_ENABLED`) defaults to `false`, and `true` brings the whole subsystem back. Do not delete `service/crawl/` or the legacy Playwright code.
+
+`CrawlerSwitch` is the one place that decides, and the guard sits in `CrawlCoordinator` itself — not only in the controllers — so a new call site cannot bypass it. Off means nothing fetches a supplier page: `enqueue`/`processBatch`/`resume`/`retryFailed` throw `CrawlerDisabledException`, `POST /suppliers/{id}/catalog/scrape` answers 409, `CrawlBatchJob` and `CatalogRefreshJob` return at their first line, and `ScrapeService.runScrapeJobAsync` logs and returns (both its branches crawl). **`cancel` and `GET /crawl-runs/{id}` deliberately keep working** — a run queued before the switch was thrown still has to be visible and stoppable. On the frontend the scrape controls are hidden behind `crawlerEnabled` (`src/lib/features.ts`, `NEXT_PUBLIC_CRAWLER_ENABLED`); the flag only hides buttons, the backend is what refuses.
+
+`rfp.scraper.adaptive-enabled` chooses *which* crawler and only has meaning once `rfp.crawler.enabled` is `true`.
+
 ### Matching engine
 
 Deterministic, **no LLM at scoring time**. Per tender line: exact name match → exact MPN match → attribute scoring over candidates in the same `product_class` from the selected suppliers. Each required attribute yields a verdict (`COMPLIANT` / `DEVIATION` / `UNVERIFIABLE`, using `AttributeDef.matchOp` = `eq`/`gte`/`lte`), and `score = compliant / total * 100`. Status: `matched` at 100, `partial` at ≥40, else `not_found`. Alternatives = next 5 candidates scoring ≥40, denormalized into `match_result.alternatives` JSON.
@@ -140,7 +149,12 @@ Re-running match is an upsert keyed on `match_result.line_id` (unique), and `mat
 - `OpenAiCompatibleClient` holds the `/chat/completions` shape; `OpenAiLlmClient` and `DeepSeekLlmClient` are just its per-provider differences (base URL, key, defaults). DeepSeek models think by default and the reasoning comes out of the answer's token budget, so that client sends `thinking: {"type":"disabled"}`; any model that answers with no content is retried once with it.
 - `AnthropicLlmClient` sends `temperature: 0`. A model that rejects it (the Claude 5 family) makes the client switch, for the rest of its life, to their shape: no temperature and `thinking: disabled` — otherwise thinking spends the whole output budget before any JSON is written. The answer is read from the first `text` block, since a thinking block can precede it.
 - The schema-judgment tasks (`defineClass`, `defineAttributes`, `findDuplicateAttributes`, `findValueSynonyms`) go through `LlmService.judge`, which uses the `rfp.llm.judgment.provider` client when one is configured and the main client otherwise. They judge the catalog rather than read it, and cheap models read well but judge badly, so extraction can run on a cheap model while judgment stays on a stronger one.
-- Every LLM call writes an `llm_call` row (`V14`): task, model, provider, prompt version, tokens in/out/cached, cost in dollars from `rfp.llm.prices` (null when the model has no price — an unpriced call must never look free), latency, truncation, failures (a failed call still cost tokens), and the run it belongs to via `LlmService.withTender`/`withIngest`. Cache hits are not calls and are not recorded. Spec §8.2 makes cost per tender a day-one metric; phases are gated on harness numbers, so nothing downstream can be gated while spend is invisible.
+- Every LLM call writes an `llm_call` row (`V14`): task, model, provider, prompt version, tokens in/out/cached, cost in dollars from `rfp.llm.prices` (null when the model has no price — an unpriced call must never look free), latency, truncation, failures (a failed call still cost tokens), and the run it belongs to via `LlmService.withTender`/`withIngest` (both set a thread-local, so the catalog chunk workers re-tag inside each pool task). Cache hits are not calls and are not recorded. Spec §8.2 makes cost per tender a day-one metric; phases are gated on harness numbers, so nothing downstream can be gated while spend is invisible.
+- **The model router (`service/llm/`) decides every call.** `LlmService` owns the prompts and the response cache; `ModelRouter.call` owns everything else about making the call, because these are rules code must enforce rather than ask a model to respect:
+  - **Which model.** `rfp.llm.routes` maps a task to `primary | fallback | escalation`, each rung `provider:model`; `LlmClientFactory` builds and caches a client per target. A task with no route runs on `rfp.llm.provider`, exactly as before — routing is opt-in per task, so a config mistake narrows to one task. Model names belong only in that config (§0: they go stale), never at a call site. A rung whose provider has no key, and a malformed entry, are skipped with a log; the task still runs.
+  - **How many attempts.** `rfp.llm.max-attempts` (2, rule 7) per rung, with exponential backoff and jitter. Only transport errors and 408/409/425/429/5xx are retried; a 400/401/403/404 is the provider saying no, so it is fatal at once — but the ladder still continues to the next *provider*, which may not refuse.
+  - **The cost breaker** (§5.3). `BudgetGuard` is checked **before** each attempt against `llm_call`: 80% warns once, 100% throws `BudgetExceededException` and the run delivers what it has. A tender's ceiling is its own `tender.budget_usd` column (`V15`, default $3); `rfp.llm.catalog-budget-usd` is the import ceiling and is 0 (off) until a number is measured. A budget failure is never retried and never falls back — no other model is cheaper.
+  - **Telemetry**, per attempt, including failures — the router is the only thing that knows which model actually answered after a fallback.
 - `ModelComparison` (test tool, runs only with `RFP_MODEL_COMPARE` set, see its header) extracts the same catalog pages with several models — Anthropic or OpenAI — through the production prompt and continuation loop, and records products, calls and token usage per model, so coverage and cost can be compared before switching `RFP_LLM_MODEL`.
 
 ### Auth
@@ -149,7 +163,7 @@ Stateless JWT (jjwt), BCrypt hashes, `app_user` table. `JwtUtil.generateToken(us
 
 ### Database
 
-Flyway owns the schema (`ddl-auto: validate`) — every column change needs a new `V{N}__description.sql`. V1/V2 created the original `company`/`instrument` tables; **V3 (`specta_schema`) introduced the current model** and V8–V10 added the crawl tables and product identity key, V11 the catalog chunk cache, and V12 an index for item-number matching, and V13 spec-name aliases. JSON attribute bags (`product.attributes`, `tender_line.attributes`) are `jsonb` columns mapped as `String` with `@JdbcTypeCode(SqlTypes.JSON)`.
+Flyway owns the schema (`ddl-auto: validate`) — every column change needs a new `V{N}__description.sql`. V1/V2 created the original `company`/`instrument` tables; **V3 (`specta_schema`) introduced the current model** and V8–V10 added the crawl tables and product identity key, V11 the catalog chunk cache, V12 an index for item-number matching, V13 spec-name aliases, V14 the `llm_call` telemetry table, and V15 `tender.budget_usd`. JSON attribute bags (`product.attributes`, `tender_line.attributes`) are `jsonb` columns mapped as `String` with `@JdbcTypeCode(SqlTypes.JSON)`.
 
 ### Frontend
 
@@ -165,4 +179,4 @@ Flyway owns the schema (`ddl-auto: validate`) — every column change needs a ne
 - **Arabic content** — tender documents and supplier pages are frequently Arabic. PDF export loads `NotoSansArabic-Regular.ttf` from resources with a Helvetica fallback; prompts ask for bilingual handling.
 - **CORS** — backend allows `http://localhost:3000` only (`SecurityConfig.corsConfigurationSource()`).
 - **Two agent files** — `AGENTS.md` (root, for Codex) is a mirror of this file and differs only in its opening line. Change one, change the other. `frontend/CLAUDE.md` just imports `frontend/AGENTS.md`.
-- **Other docs** — `RUNNING.md` covers run/setup detail; `Specta Technical Core Build Spec v1.md` (repo root) is the original product spec; `docs/specta-gap-analysis.md` tracks the build spec backlog (written 2026-07-25, its data-model section predates the V3 schema); `docs/specta-build-plan.md` tracks the phased work toward the build spec and supersedes `docs/specta-gap-analysis.md` (stale, pre-V3); designs and plans live in `docs/superpowers/`.
+- **Other docs** — `RUNNING.md` covers run/setup detail; `Specta Technical Core Build Spec v1.md` (repo root) is the original product spec; `contracts/` holds the JSON Schemas §13A requires (TenderLine, Product, ComplianceVerdict — draft 2020-12, verified by `ContractSchemaTest`, and they describe the spec's target shape, not today's tables); `docs/specta-gap-analysis.md` tracks the build spec backlog (written 2026-07-25, its data-model section predates the V3 schema); `docs/specta-build-plan.md` tracks the phased work toward the build spec and supersedes `docs/specta-gap-analysis.md` (stale, pre-V3); designs and plans live in `docs/superpowers/`.

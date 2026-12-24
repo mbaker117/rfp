@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://specta.local/contracts/compliance-verdict.schema.json",
+  "title": "ComplianceVerdict",
+  "description": "The matching engine's answer for one (line, product) pair (spec §13A, M4 output). It is produced by code only — §8.1 puts compliance, totals, counts, filters and diffs in the 'code only / NEVER any LLM' row, so a verdict carries an `engine_version` rather than a model name, and every per-attribute result states what was required, what was offered, and why it reached that verdict. UNVERIFIABLE is a first-class outcome, not a soft DEVIATION: 'we cannot tell' and 'it does not comply' are different things to say to a client.",
+  "type": "object",
+  "required": ["line_id", "product_id", "attribute_results", "line_verdict", "engine_version"],
+  "additionalProperties": false,
+  "properties": {
+    "line_id": { "type": "integer" },
+    "product_id": { "type": "integer" },
+    "attribute_results": {
+      "description": "One entry per attribute the line requires. A required attribute the product says nothing about must appear here as UNVERIFIABLE — omitting it would silently turn a gap into compliance.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/attributeResult" }
+    },
+    "line_verdict": {
+      "description": "The roll-up, computed in code: COMPLIANT only when every result is COMPLIANT; DEVIATION when any result is DEVIATION; otherwise UNVERIFIABLE. A single unverifiable attribute cannot be rounded up to compliant.",
+      "$ref": "#/$defs/verdict"
+    },
+    "score": {
+      "description": "Compliant attributes as a percentage of those required. Reporting only — the verdict is what decides, not the number.",
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 100
+    },
+    "hard_filter_pass": {
+      "description": "Whether the product passed the non-negotiable filters (class, mandatory brand, mandatory standard) before scoring. False means it should not have been scored at all.",
+      "type": ["boolean", "null"]
+    },
+    "relaxations": {
+      "description": "Filters that had to be relaxed to find any candidate. Shown to the user: a match found by dropping a requirement is not the same as a match.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "staleness_note": {
+      "description": "Set when the product data behind this verdict is stale or the SKU is obsolete/superseded. Null when the data is current.",
+      "type": ["string", "null"]
+    },
+    "engine_version": {
+      "description": "Which version of the deterministic engine produced this. Required: a verdict that cannot be reproduced cannot be defended, and the harness compares verdicts across versions.",
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "verdict": { "enum": ["COMPLIANT", "DEVIATION", "UNVERIFIABLE"] },
+    "attributeResult": {
+      "type": "object",
+      "required": ["attr", "required", "offered", "verdict"],
+      "additionalProperties": false,
+      "properties": {
+        "attr": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "required": {
+          "description": "What the line asked for, written as the client would read it ('>=25 kA', '4', 'IP54'). A string, because it carries the comparator.",
+          "type": "string"
+        },
+        "offered": {
+          "description": "What the product provides, in the same form. **Null means the product does not state this attribute** — which is exactly when the verdict must be UNVERIFIABLE with cause product_missing_attr.",
+          "type": ["string", "null"]
+        },
+        "verdict": { "$ref": "#/$defs/verdict" },
+        "cause": {
+          "description": "Why it is not COMPLIANT. Required whenever the verdict is UNVERIFIABLE, because 'we cannot tell' is only useful with the reason attached.",
+          "type": ["string", "null"],
+          "enum": [
+            "product_missing_attr", "line_value_unparseable", "unit_unconvertible",
+            "no_attribute_def", "value_not_comparable", "below_requirement",
+            "above_limit", "wrong_value", null
+          ]
+        },
+        "provenance": {
+          "description": "The provenance of the offered value, carried through from the product. A deviation resting on a scraped value is weaker evidence than one resting on a feed.",
+          "type": ["string", "null"],
+          "enum": ["human", "feed", "decoder", "cert_registry", "llm_parse", "scrape", null]
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "verdict": { "const": "UNVERIFIABLE" } }, "required": ["verdict"] },
+          "then": {
+            "properties": { "cause": { "type": "string" } },
+            "required": ["cause"],
+            "description": "An unverifiable result without a cause is an unusable one."
+          }
+        },
+        {
+          "if": { "properties": { "offered": { "type": "null" } }, "required": ["offered"] },
+          "then": {
+            "properties": { "verdict": { "const": "UNVERIFIABLE" } },
+            "description": "Nothing offered cannot be compliant and cannot be a deviation: the product simply does not say."
+          }
+        }
+      ]
+    }
+  }
+}

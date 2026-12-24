@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://specta.local/contracts/tender-line.schema.json",
+  "title": "TenderLine",
+  "description": "One requirement line extracted from a tender document (spec §13A, E3 output). Every field a model fills carries its own confidence and the verbatim span it came from: a value with no span in the document is not an extraction, it is an inference, and rule 5 forbids inferring. Validation of this schema is the gate between extraction and the rest of the pipeline — a line that fails it goes to review, never to matching.",
+  "type": "object",
+  "required": ["line_no", "source", "raw_text", "attributes", "requires_human_review"],
+  "additionalProperties": false,
+  "properties": {
+    "line_no": {
+      "description": "The line's number as the document prints it ('3.2.14'), not a row index. Free text because consultants number however they like, and the proposal has to quote it back.",
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "$ref": "#/$defs/sourceAnchor",
+      "description": "Where this line physically is. Required: §0 rule 4 makes every extracted value traceable to a page and a span, so a reviewer can see the original without searching for it."
+    },
+    "raw_text": {
+      "description": "The line exactly as written, before any cleaning. It is the evidence; `description` is the interpretation.",
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "description": "The normalised reading of raw_text, for display and retrieval. Null when the line is illegible or is a heading.",
+      "type": ["string", "null"]
+    },
+    "qty": {
+      "description": "Quantity with its unit as printed. Null when the line states none — a missing quantity is a review task, never a guessed 1.",
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["value", "unit", "confidence", "source_span"],
+          "additionalProperties": false,
+          "properties": {
+            "value": { "type": "number", "exclusiveMinimum": 0 },
+            "unit": { "type": ["string", "null"], "description": "As printed ('No.', 'm', 'set'); normalisation happens later, against unit_conversion." },
+            "confidence": { "$ref": "#/$defs/confidence" },
+            "source_span": { "$ref": "#/$defs/sourceSpan" }
+          }
+        }
+      ]
+    },
+    "brand_mentions": {
+      "description": "Brands named in the line, and whether the line allows an equivalent. `equal_allowed` decides whether a different brand may be proposed at all, so it is part of the contract rather than prose.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["brand", "equal_allowed"],
+        "additionalProperties": false,
+        "properties": {
+          "brand": { "type": "string", "minLength": 1 },
+          "series": { "type": ["string", "null"] },
+          "equal_allowed": {
+            "description": "True when the line says 'or approved equal' or similar. False means the brand is mandatory.",
+            "type": "boolean"
+          },
+          "source_span": { "$ref": "#/$defs/sourceSpan" }
+        }
+      }
+    },
+    "standards": {
+      "description": "Standards the line cites (IEC 60947-2, EN 54-2). Verbatim, because a certification claim is checked against a registry later.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "attributes": {
+      "description": "The technical requirements. An empty array is legal — a line may be purely commercial — but a non-empty one must have a span per attribute.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/extractedAttribute" }
+    },
+    "class_guess": {
+      "description": "The product class this line is asking for, as a code in a published system. Free-text class invention is forbidden (§8.1 NEVER column), so `system` is constrained.",
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["system", "code", "confidence"],
+          "additionalProperties": false,
+          "properties": {
+            "system": { "enum": ["ETIM", "ECLASS", "UNSPSC", "local"] },
+            "code": { "type": "string", "minLength": 1 },
+            "confidence": { "$ref": "#/$defs/confidence" }
+          }
+        }
+      ]
+    },
+    "inherit_from": {
+      "description": "line_no of the line this one inherits unstated attributes from — a ditto, or a sub-item under a heading. Resolved in code, never by asking the model to repeat the parent's values.",
+      "type": ["string", "null"]
+    },
+    "composite": {
+      "description": "True when the line asks for several distinct items at once ('supply and install panel with 3 breakers'), so one line maps to more than one product.",
+      "type": "boolean",
+      "default": false
+    },
+    "skip_record": {
+      "description": "Why this line yielded nothing, when it yielded nothing. Present means the line was seen and deliberately not extracted — the difference between a row that was read and a row that was lost.",
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["reason"],
+          "additionalProperties": false,
+          "properties": {
+            "reason": { "enum": ["illegible", "heading", "blank", "commercial_terms", "page_furniture", "other"] },
+            "note": { "type": ["string", "null"] }
+          }
+        }
+      ]
+    },
+    "requires_human_review": {
+      "description": "Set by the validator, not by the model's opinion of itself. §12's false-confident rate is measured against this flag, so a line that is wrong and unflagged is the failure that matters most.",
+      "type": "boolean"
+    },
+    "review_reasons": {
+      "description": "Why review is required: the validator's own findings (V1-V7 in §5.2), not prose.",
+      "type": "array",
+      "items": {
+        "enum": [
+          "low_confidence", "no_source_span", "qty_missing", "qty_mismatch_stated_total",
+          "unit_unparseable", "class_unknown", "composite_unsplit", "garbled_text",
+          "schema_repair_used", "injection_attempt_detected"
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "confidence": {
+      "description": "0-1. A model's self-reported confidence is only useful once calibrated against the harness (§9), so it is recorded, never trusted as a threshold on its own.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "sourceSpan": {
+      "description": "The exact characters in raw_text that the value came from. Not optional for an extracted value: without it the value cannot be shown to a reviewer or checked by the harness.",
+      "type": "string",
+      "minLength": 1
+    },
+    "sourceAnchor": {
+      "description": "A location in the source document. Either a PDF/DOCX position (page, optional table and row, optional bbox) or a spreadsheet cell — a BOQ arrives as both.",
+      "type": "object",
+      "oneOf": [
+        {
+          "required": ["page"],
+          "additionalProperties": false,
+          "properties": {
+            "page": { "type": "integer", "minimum": 1 },
+            "table_id": { "type": ["string", "null"] },
+            "row": { "type": ["integer", "null"], "minimum": 0 },
+            "bbox": {
+              "description": "[x0, y0, x1, y1] in PDF points, for the source crop the reviewer sees.",
+              "type": ["array", "null"],
+              "minItems": 4,
+              "maxItems": 4,
+              "items": { "type": "number" }
+            }
+          }
+        },
+        {
+          "required": ["sheet", "cell"],
+          "additionalProperties": false,
+          "properties": {
+            "sheet": { "type": "string", "minLength": 1 },
+            "cell": { "type": "string", "pattern": "^[A-Z]+[0-9]+$" }
+          }
+        }
+      ]
+    },
+    "extractedAttribute": {
+      "type": "object",
+      "required": ["name", "value", "confidence", "source_span"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "snake_case attribute key, matching an attribute_def for the class where one exists.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "value": {
+          "description": "Number, text or boolean as printed. A range is expressed with value_hi.",
+          "type": ["number", "string", "boolean"]
+        },
+        "value_hi": {
+          "description": "Upper bound when the line states a range ('63-100 A'). Null otherwise.",
+          "type": ["number", "null"]
+        },
+        "unit": {
+          "description": "As printed ('A', 'kA', 'mm'). Null for a unitless or textual value; conversion to canonical units happens in code.",
+          "type": ["string", "null"]
+        },
+        "comparator": {
+          "description": "How the line qualifies the value. Default eq. This is what makes 'min. 25 kA' different from '25 kA', and it decides the verdict.",
+          "enum": ["eq", "gte", "lte", "gt", "lt", "range", "approx"],
+          "default": "eq"
+        },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "source_span": { "$ref": "#/$defs/sourceSpan" }
+      }
+    }
+  }
+}

@@ -19,15 +19,28 @@ Exit: the harness runs end-to-end on a stub pipeline.
 
 | # | Deliverable | Spec | Status |
 |---|---|---|---|
-| P0.1 | `llm_call` telemetry: tokens in/out, cost, latency, model, task, prompt version, cache reads | §3, §8.2 | MISSING |
-| P0.2 | Model router: per-task routing table, budgets, fallback chain, escalation | §8.1 | PARTIAL — one provider + one judgment provider, no table, no budgets |
+| P0.1 | `llm_call` telemetry: tokens in/out, cost, latency, model, task, prompt version, cache reads | §3, §8.2 | **DONE** — `V14`, written by `ModelRouter`; cache hits are not calls; an unpriced model records null, never zero |
+| P0.2 | Model router: per-task routing table, budgets, fallback chain, escalation | §8.1, §5.3, rule 7 | **DONE** — `service/llm/`: `rfp.llm.routes` table, primary→fallback→escalation ladder, 2 attempts per rung with jittered backoff, `tender.budget_usd` breaker (`V15`) checked before each attempt |
 | P0.3 | `/fixtures` with the spec's synthetic nasties (merged cells, page-spanning tables, dittos, composites, "or approved equal", rotated scans, Arabic-Indic digits, mixed units, an injection attempt) | §9 | MISSING |
-| P0.4 | `/contracts` JSON Schemas for the Line, Product and Match contracts | §13A | MISSING |
+| P0.4 | `/contracts` JSON Schemas for the Line, Product and Match contracts | §13A | **DONE** — draft 2020-12, `additionalProperties: false` throughout; `ContractSchemaTest` validates the spec's own Appendix A examples and asserts the rules bite (no span → reject, price on a Product → reject, `offered: null` → must be UNVERIFIABLE with a cause) |
 | P0.5 | Harness runner + metric computation (line coverage, field accuracy, top-1/3, review rate, verdict accuracy, false-confident rate, cost and wall-clock per tender) | §9 | MISSING |
 | P0.6 | CI running the harness on every PR touching prompts, models, retrieval or pipeline code, with regression gates | §9 | MISSING — no `.github/` at all |
 
 Note: the one-off `ModelComparison` test tool measures extraction coverage and cost per model. It is the seed of
 P0.5, not a substitute for it.
+
+Two things P0.2 deliberately leaves open, because they are measurements rather than code:
+
+- **The routing table ships empty.** `rfp.llm.routes` is `{}`, so every task still runs on the configured
+  provider. The spec's own anchors (§8.1) are mid-2026 and the only measurements we have are from
+  `ModelComparison` on catalog pages 17–29. Filling the table is a P0.5 output: route a task once the harness
+  says which model passes it and at what cost, not before.
+- **The import budget is 0 (off).** §5.3 sets a budget per tender and none per import, and inventing a ceiling
+  would stop real imports for a number nobody measured. The breaker is built and tested; the number comes from
+  the harness.
+
+One gap P0.6 has to close: there is no Spring context test anywhere in the repo, so the bean graph is only
+verified by the application actually starting. The router adds four beans to it.
 
 ## P1 — catalog vertical slice
 
@@ -126,7 +139,38 @@ Exit: a pilot engineer says "I would submit this" on a historical tender.
 | D6 | Pricing automation: a `CHEAPEST` proposal variant selected by price | `ProposalService.selectCheapest:157` | §11 non-goal |
 
 D5 is the largest and best-engineered subsystem in the repo. Deleting it is a product decision, not a technical
-one; the spec's position is that scraping is not a source of truth.
+one; the spec's position is that scraping is not a source of truth. **Decided 2026-12-24: switched off, not
+deleted — see Product decisions below.**
+
+## Product decisions
+
+### The web crawler: switched off, kept in the tree (decided 2026-12-24)
+
+D3 and D5 above are both the crawler. The decision is to **stop running it, without removing it**: the code
+stays, and `rfp.crawler.enabled=true` brings it back.
+
+Off is enforced at every route that would fetch a supplier page, not only at the button:
+
+| Route | Off behaviour |
+|---|---|
+| `POST /suppliers/{id}/catalog/scrape` | 409 with the reason; no run is created |
+| `CrawlCoordinator.enqueue` / `processBatch` / `resume` / `retryFailed` | `CrawlerDisabledException` |
+| `CrawlBatchJob` (every 5 s) | returns without claiming a URL |
+| `CatalogRefreshJob` (nightly) | returns without enqueuing |
+| `ScrapeService.runScrapeJobAsync` (legacy Playwright path) | logs and returns |
+| Frontend scrape controls | hidden (`NEXT_PUBLIC_CRAWLER_ENABLED`) |
+
+What deliberately stays available: reading a crawl run (`GET /crawl-runs/{id}`) and **cancelling** one. A run
+that was queued before the switch was thrown still has to be visible and stoppable; refusing to cancel it would
+strand it.
+
+The guard lives in `CrawlCoordinator` itself, not only in the controllers, so a new call site cannot bypass it.
+`rfp.scraper.adaptive-enabled` still chooses *which* crawler — it only has meaning once `rfp.crawler.enabled`
+is true.
+
+This closes D3 and D5 in behaviour: no crawl runs, so nothing writes a price from a web page. The code remains
+a doctrine violation on paper (§11), and the rows the earlier trial crawl wrote are still in the database —
+whether to delete the subsystem and purge crawler-sourced products is a further product decision, not taken.
 
 ## Tenancy
 

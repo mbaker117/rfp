@@ -1,5 +1,6 @@
 package com.rfp.service.catalog
 
+import com.rfp.service.catalog.feed.*
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 
@@ -10,9 +11,9 @@ import org.junit.jupiter.api.Test
 class BMEcatMapperTest {
 
     private val lexicon = mapOf(
-        "EF000234" to BMEcatMapper.FeatureMapping("rated_current_a", "numeric", "A"),
-        "EF000912" to BMEcatMapper.FeatureMapping("poles", "numeric"),
-        "EF001455" to BMEcatMapper.FeatureMapping("ip_rating", "text"),
+        "EF000234" to FeatureMapping("rated_current_a", "numeric", "A"),
+        "EF000912" to FeatureMapping("poles", "numeric"),
+        "EF001455" to FeatureMapping("ip_rating", "text"),
     )
 
     private fun feed(products: String, supplier: String = "Schneider Electric"): ByteArray = """
@@ -76,8 +77,8 @@ class BMEcatMapperTest {
         assertThat(product.classSystem).isEqualTo("ETIM-9.0")
         assertThat(product.classCode).isEqualTo("EC000123")
         assertThat(product.datasheetUrl).isEqualTo("https://example.com/nsx250b.pdf")
-        assertThat(product.attributes["rated_current_a"]).isEqualTo(BMEcatMapper.FeedValue("250", "A"))
-        assertThat(product.attributes["poles"]).isEqualTo(BMEcatMapper.FeedValue("3", null))
+        assertThat(product.attributes["rated_current_a"]).isEqualTo(FeedValue("250", "A"))
+        assertThat(product.attributes["poles"]).isEqualTo(FeedValue("3", null))
     }
 
     @Test
@@ -88,7 +89,7 @@ class BMEcatMapperTest {
         // EF009999 means "depth" because its unit is mm would put an invented spec in the catalog at the second
         // highest provenance there is.
         assertThat(result.products.single().unmappedFeatures)
-            .containsExactly(BMEcatMapper.UnmappedFeature("EF009999", "42", "mm"))
+            .containsExactly(UnmappedFeature("EF009999", "42", "mm"))
         assertThat(result.products.single().attributes).doesNotContainKey("EF009999")
     }
 

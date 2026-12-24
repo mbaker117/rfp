@@ -80,7 +80,7 @@ Exit: §4.4 acceptance criteria met on the pilot principal (≥95% classified, �
 | # | Deliverable | Spec | Status |
 |---|---|---|---|
 | P1.1 | `product_attribute` with per-value provenance, `source_anchor`, `value_canonical`, `confidence`, precedence merge | §3, rule 4 | **DONE** — V16 tenancy (`@TenantId` on every scoped entity), V17 `product_attribute` with DB-enforced invariants, `AttributeMerge` precedence. RLS deferred, see Product decisions |
-| P1.2 | Source tiers T0 (distributor file defines the SKU universe), T1/T2 (BMEcat/FAB-DIS/Icecat), decoder packs with ≥30-case suites | §4.1 | **PARTIAL** — T0 price-list parser, T1 BMEcat-ETIM mapper (XXE-hardened, unknown ETIM codes staged not guessed), T2 decoder engine with the Schneider ComPacT NSX pack (39 cases, suite enforced at load). FAB-DIS, Icecat and GUDID mappers are not written; no real T0 file has been loaded |
+| P1.2 | Source tiers T0 (distributor file defines the SKU universe), T1/T2 (BMEcat/FAB-DIS/Icecat), decoder packs with ≥30-case suites | §4.1 | **PARTIAL** — T0 price-list parser, T1 BMEcat-ETIM mapper (XXE-hardened, unknown ETIM codes staged not guessed), T2 decoder engine with the Schneider ComPacT NSX pack (39 cases, suite enforced at load). FAB-DIS, Icecat and GUDID mappers are written and checked against published files and live responses. **No mapper is connected to an upload yet**: T1 attaches to the SKUs a T0 file defines, and no real T0 file has been loaded |
 | P1.3 | A2 triage (text coverage, table density, language, rotation → route) | §4.2 | **DONE** — `DocumentTriage`, deterministic. A page with no text is routed by whether it carries an *image*: a scan needs vision, a blank page needs nothing, and character count alone cannot tell them apart |
 | P1.4 | A3 T3 parse with cell anchors and header schema induction | §4.2 | **DONE, in the ingest path, verified against docling-serve 1.43** — `CatalogAnchorService` anchors every imported spec to its table cell, or to its page when the cell is unclear. Docling supplies anchors, not values: see *Docling, measured* below. `HeaderSchemaInduction` is built but not used as a source of products, for the same reason |
 | P1.5 | A6 deterministic validators (plausibility bounds, required-attribute completeness, MPN format, cross-field consistency, anchor presence) | §4.2 | **DONE** — `CatalogValidator`, no LLM (§8.1 code-only row). Several tests pin down what must *not* be flagged, since "the reviewer touches only flagged records" fails equally in both directions |
@@ -179,7 +179,8 @@ three of five pages (1,024-step decode limit); those are retried with the fast o
 - ~~The reviewer UI (P1.6)~~ — **done**, together with A1 document storage, which it turned out to require: the crop needs
   the original file, and nothing was keeping one.
 - **The embedding rung of A5** (P1.8), which needs pgvector and an embedding model.
-- **FAB-DIS, Icecat and GUDID mappers** (P1.2).
+- ~~FAB-DIS, Icecat and GUDID mappers (P1.2)~~ — **done**. FAB-DIS 3.0 was written from one manufacturer's published
+  file and the 2.3 manual, because the 3.0 manual is sold; how 3.0 writes a range is therefore assumed to be 2.3's way.
 
 ## P2 — tender extraction E1–E6
 

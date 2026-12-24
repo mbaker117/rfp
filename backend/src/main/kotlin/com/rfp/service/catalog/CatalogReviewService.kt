@@ -1,8 +1,9 @@
 package com.rfp.service.catalog
 
 import com.rfp.domain.CatalogDiff
-import com.rfp.domain.ProductAttribute
 import com.rfp.domain.Provenance
+import com.rfp.domain.ProductAttribute
+import com.rfp.repository.AttributeDefRepository
 import com.rfp.repository.CatalogDiffRepository
 import com.rfp.repository.ProductAttributeRepository
 import org.slf4j.LoggerFactory
@@ -32,6 +33,7 @@ import java.util.UUID
 open class CatalogReviewService(
     private val diffRepo: CatalogDiffRepository,
     private val attributeRepo: ProductAttributeRepository,
+    private val attrDefRepo: AttributeDefRepository,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -135,17 +137,28 @@ open class CatalogReviewService(
     }
 
     /**
+     * The attribute row a review item is about, or null when the product has none by that name.
+     *
+     * An item names its attribute as `attr_def.name`, or `attr:<id>` when the publisher did not know the name.
+     * There is no fallback to some other row: a decision about one spec written onto another is the worst outcome
+     * here, a wrong value that nothing may overwrite because a person is recorded as having checked it.
+     */
+    open fun attributeFor(productId: Long, field: String?): ProductAttribute? {
+        if (field == null) return null
+        val rows = attributeRepo.findByProductId(productId).ifEmpty { return null }
+        field.removePrefix("attr:").toLongOrNull()?.let { id -> rows.firstOrNull { it.attrDefId == id }?.let { row -> return row } }
+        val named = attrDefRepo.findAllById(rows.map { it.attrDefId }).filter { it.name == field }.map { it.id }.toSet()
+        return rows.filter { it.attrDefId in named }.maxByOrNull { it.updatedAt }
+    }
+
+    /**
      * Writes [value] for one attribute at `provenance = human`.
      *
-     * Looks the attribute up by the row that is already there, because a diff names a field by label and the
-     * review action has to land on the same `attr_def_id` the merge was arguing about. When no such row exists
-     * the decision is still recorded on the diff — losing the audit trail would be worse than missing the write,
-     * and `catalog_diff` is the record of who decided what.
+     * When no such row exists the decision is still recorded on the diff: losing the audit trail would be worse
+     * than missing the write, and `catalog_diff` is the record of who decided what.
      */
     private fun applyAsHuman(productId: Long, field: String, value: String, reviewer: UUID) {
-        val existing = attributeRepo.findByProductId(productId)
-        val target = existing.firstOrNull { it.attrDefId.toString() == field.removePrefix("attr:") }
-            ?: existing.firstOrNull()
+        val target = attributeFor(productId, field)
         if (target == null) {
             log.warn(
                 "Review of product {} field '{}' has no attribute row to write to; the decision is recorded on " +
@@ -154,16 +167,11 @@ open class CatalogReviewService(
             return
         }
 
-        // Strictly numeric only. `ValueNormalizer.number` *extracts* a number from text, which is right when
-        // reading "36 kA" off a page and wrong here: a reviewer typing "IP54" would have 54 stored as the value,
-        // which is a different claim about a different property.
-        val numeric = value.trim().takeIf { WHOLLY_NUMERIC.matches(it) }?.let { ValueNormalizer.number(it) }
+        // The usual case is confirming the value already in the row, and that has to leave the value alone:
+        // re-reading "25 kA" as typed input would turn a number into text.
+        val decided = if (target.display() == value) target else withValue(target, value.trim())
         attributeRepo.save(
-            target.copy(
-                valueNum = numeric,
-                valueText = if (numeric == null) value else null,
-                valueBool = null,
-                valueCanonical = numeric ?: target.valueCanonical,
+            decided.copy(
                 provenance = Provenance.HUMAN,
                 confidence = 1.0f,
                 verifiedBy = reviewer,
@@ -171,6 +179,23 @@ open class CatalogReviewService(
                 updatedAt = Instant.now(),
             )
         )
+    }
+
+    /** [target] holding [value], which is typed by a reviewer or printed by [ProductAttribute.display]. */
+    private fun withValue(target: ProductAttribute, value: String): ProductAttribute {
+        val blank = target.copy(valueNum = null, valueNumHi = null, valueText = value, valueBool = null, valueCanonical = null)
+        val bare = target.unit?.let { value.removeSuffix(it).trim() } ?: value
+        if (target.valueBool != null) {
+            val bool = when (value.lowercase()) { "yes", "true" -> true; "no", "false" -> false; else -> null }
+            if (bool != null) return blank.copy(valueText = null, valueBool = bool)
+        }
+        // Strictly numeric only. `ValueNormalizer.number` *extracts* a number from text, which is right when
+        // reading "36 kA" off a page and wrong here: a reviewer typing "IP54" would have 54 stored as the value,
+        // which is a different claim about a different property.
+        if (WHOLLY_NUMERIC.matches(bare)) {
+            ValueNormalizer.number(bare)?.let { return blank.copy(valueText = null, valueNum = it, valueCanonical = it) }
+        }
+        return blank
     }
 
     private companion object {

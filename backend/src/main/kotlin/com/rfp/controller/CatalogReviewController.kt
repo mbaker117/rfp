@@ -135,10 +135,14 @@ class CatalogReviewController(
         return attribute.sourceAnchor != null && attribute.sourceDocumentId != null
     }
 
+    /**
+     * The attribute whose evidence to show. An item about a whole product has no field, so any cell of the product's
+     * row will do; an item about a field whose row is missing shows nothing, never another field's cell.
+     */
     private fun attributeOf(productId: Long, field: String?) =
-        attributeRepo.findByProductId(productId).let { attributes ->
-            attributes.firstOrNull { it.attrDefId.toString() == field?.removePrefix("attr:") }
-                ?: attributes.firstOrNull()
+        if (field != null) reviewService.attributeFor(productId, field)
+        else attributeRepo.findByProductId(productId).let { rows ->
+            rows.firstOrNull { it.sourceAnchor?.contains("bbox") == true } ?: rows.firstOrNull { it.sourceAnchor != null }
         }
 
     private fun act(body: () -> Any): ResponseEntity<Any> = try {

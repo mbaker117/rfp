@@ -25,13 +25,17 @@ class CatalogReviewServiceTest {
     private val reviewer: UUID = UUID.fromString("33333333-3333-3333-3333-333333333333")
     private val diffRepo = mockk<CatalogDiffRepository>()
     private val attributeRepo = mockk<ProductAttributeRepository>()
-    private val service = CatalogReviewService(diffRepo, attributeRepo)
+    private val attrDefRepo = mockk<com.rfp.repository.AttributeDefRepository>()
+    private val service = CatalogReviewService(diffRepo, attributeRepo, attrDefRepo)
 
     private val existingAttribute = ProductAttribute(
         id = 55, productId = 7, attrDefId = 1,
         valueNum = BigDecimal("25"), valueCanonical = BigDecimal("25"),
         provenance = Provenance.LLM_PARSE, confidence = 0.8f, sourceAnchor = """{"page":3}""",
     )
+
+    private fun def(id: Long, name: String) = com.rfp.domain.AttributeDef(id = id,
+        productClass = com.rfp.domain.ProductClass(id = 1, name = "Breaker"), name = name, label = name, datatype = "numeric", matchOp = "eq")
 
     private fun diff(
         change: CatalogDiff.Change = CatalogDiff.Change.FIELD_CHANGED,
@@ -55,6 +59,7 @@ class CatalogReviewServiceTest {
         every { diffRepo.findById(9) } returns Optional.of(d)
         every { diffRepo.save(capture(diffSlot)) } answers { diffSlot.captured }
         every { attributeRepo.findByProductId(7) } returns listOf(existingAttribute)
+        every { attrDefRepo.findAllById(any()) } returns listOf(def(1, "breaking_capacity_ka"), def(2, "poles"))
         every { attributeRepo.save(capture(attributeSlot)) } answers { attributeSlot.captured }
         return attributeSlot to diffSlot
     }
@@ -181,5 +186,64 @@ class CatalogReviewServiceTest {
         service.pending(page = 0, size = 5000)
 
         assertThat(captured.captured.pageSize).isLessThanOrEqualTo(200)
+    }
+
+    @Test
+    fun `an item that names its attribute changes that attribute, not the product's first one`() {
+        val poles = existingAttribute.copy(id = 56, attrDefId = 2, valueNum = BigDecimal("3"), valueCanonical = BigDecimal("3"))
+        val (attributeSlot, _) = stubRepos(diff(old = "3", new = "4").copy(field = "poles"))
+        every { attributeRepo.findByProductId(7) } returns listOf(existingAttribute, poles)
+
+        service.accept(9, reviewer)
+
+        assertThat(attributeSlot.captured.id).isEqualTo(56)
+        assertThat(attributeSlot.captured.valueNum).isEqualByComparingTo("4")
+    }
+
+    @Test
+    fun `an item whose attribute is gone writes to no other attribute`() {
+        val (_, diffSlot) = stubRepos(diff().copy(field = "ip_rating"))
+
+        service.accept(9, reviewer)
+
+        io.mockk.verify(exactly = 0) { attributeRepo.save(any()) }
+        assertThat(diffSlot.captured.resolution).isEqualTo(CatalogDiff.Resolution.ACCEPTED)
+    }
+
+    @Test
+    fun `confirming a value printed with its unit keeps it a number`() {
+        val withUnit = existingAttribute.copy(unit = "kA")
+        val (attributeSlot, _) = stubRepos(diff(old = withUnit.display(), new = "36 kA"))
+        every { attributeRepo.findByProductId(7) } returns listOf(withUnit)
+
+        service.reject(9, reviewer)
+        assertThat(attributeSlot.captured.valueNum).isEqualByComparingTo("25")
+        assertThat(attributeSlot.captured.valueText).isNull()
+
+        service.accept(9, reviewer)
+        assertThat(attributeSlot.captured.valueNum).isEqualByComparingTo("36")
+        assertThat(attributeSlot.captured.unit).isEqualTo("kA")
+    }
+
+    @Test
+    fun `a range or a yes keeps its type when it is confirmed`() {
+        val range = existingAttribute.copy(valueNum = BigDecimal("63"), valueNumHi = BigDecimal("100"), unit = "A")
+        val (attributeSlot, _) = stubRepos(diff(old = range.display()))
+        every { attributeRepo.findByProductId(7) } returns listOf(range)
+        service.reject(9, reviewer)
+        assertThat(attributeSlot.captured.valueNumHi).isEqualByComparingTo("100")
+
+        val flag = existingAttribute.copy(valueNum = null, valueCanonical = null, valueBool = false)
+        every { attributeRepo.findByProductId(7) } returns listOf(flag)
+        every { diffRepo.findById(9) } returns Optional.of(diff(old = "no", new = "yes"))
+        service.accept(9, reviewer)
+        assertThat(attributeSlot.captured.valueBool).isTrue()
+    }
+
+    @Test
+    fun `an Arabic-Indic number is stored as a number`() {
+        val (attributeSlot, _) = stubRepos()
+        service.fix(9, "\u0665\u0660", reviewer)
+        assertThat(attributeSlot.captured.valueNum).isEqualByComparingTo("50")
     }
 }

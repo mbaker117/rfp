@@ -1,0 +1,52 @@
+// Decoder suite for Schneider ComPacT NSX (spec Appendix B). At least 30 cases, and between them they must
+// exercise every value every lookup table can produce - 30 variations on one frame size would satisfy the count
+// and prove nothing, so DecoderSuite checks coverage as well as correctness.
+// The worked example from the spec itself:
+{"mpn": "C25B3TM250", "expect": {"frame_size_a": "250 A", "breaking_capacity_ka": "25 kA", "poles": "3", "trip_unit_type": "thermal-magnetic", "rated_current_a": "250 A", "device_type": "MCCB"}, "note": "Appendix B's worked example, token for token"}
+// Every frame size.
+{"mpn": "C10B3TM100", "expect": {"frame_size_a": "100 A", "rated_current_a": "100 A"}}
+{"mpn": "C16B3TM160", "expect": {"frame_size_a": "160 A", "rated_current_a": "160 A"}}
+{"mpn": "C40B3TM400", "expect": {"frame_size_a": "400 A", "rated_current_a": "400 A"}}
+{"mpn": "C63B3TM630", "expect": {"frame_size_a": "630 A", "rated_current_a": "630 A"}}
+// Every breaking-capacity letter.
+{"mpn": "C25F3TM250", "expect": {"breaking_capacity_ka": "36 kA"}}
+{"mpn": "C25N3TM250", "expect": {"breaking_capacity_ka": "50 kA"}}
+{"mpn": "C25H3TM250", "expect": {"breaking_capacity_ka": "70 kA"}}
+{"mpn": "C25S3TM250", "expect": {"breaking_capacity_ka": "100 kA"}}
+{"mpn": "C25L3TM250", "expect": {"breaking_capacity_ka": "150 kA"}}
+// Every pole count.
+{"mpn": "C16N2TM160", "expect": {"poles": "2", "breaking_capacity_ka": "50 kA"}}
+{"mpn": "C16N4TM160", "expect": {"poles": "4"}}
+// Every trip unit type.
+{"mpn": "C25B3MA250", "expect": {"trip_unit_type": "magnetic only"}}
+{"mpn": "C25B3ME250", "expect": {"trip_unit_type": "electronic"}}
+{"mpn": "C25B3MIC250", "expect": {"trip_unit_type": "electronic (Micrologic)"}}
+// A rated current below the frame size, which is the normal case for a derated breaker.
+{"mpn": "C25B3TM160", "expect": {"frame_size_a": "250 A", "rated_current_a": "160 A"}, "note": "250 A frame carrying a 160 A trip unit"}
+{"mpn": "C40N3TM250", "expect": {"frame_size_a": "400 A", "rated_current_a": "250 A"}}
+{"mpn": "C63H4TM400", "expect": {"frame_size_a": "630 A", "rated_current_a": "400 A", "poles": "4"}}
+{"mpn": "C16F2TM100", "expect": {"frame_size_a": "160 A", "rated_current_a": "100 A"}}
+{"mpn": "C10N4TM63", "expect": {"frame_size_a": "100 A", "rated_current_a": "63 A"}, "note": "two-digit rated current"}
+{"mpn": "C10B2TM25", "expect": {"rated_current_a": "25 A"}}
+// The optional trailing token absent: a magnetic-only unit often carries no In in the code.
+{"mpn": "C25B3MA", "expect": {"frame_size_a": "250 A", "trip_unit_type": "magnetic only"}, "note": "no rated current stated - the decoder must emit none, not a default"}
+{"mpn": "C40S4MA", "expect": {"frame_size_a": "400 A", "poles": "4", "breaking_capacity_ka": "100 kA"}}
+// Combinations across the tables, so the suite is not one axis at a time.
+{"mpn": "C63L4MIC630", "expect": {"frame_size_a": "630 A", "breaking_capacity_ka": "150 kA", "poles": "4", "trip_unit_type": "electronic (Micrologic)", "rated_current_a": "630 A"}}
+{"mpn": "C40H2ME400", "expect": {"frame_size_a": "400 A", "breaking_capacity_ka": "70 kA", "poles": "2", "trip_unit_type": "electronic"}}
+{"mpn": "C16S3MIC160", "expect": {"breaking_capacity_ka": "100 kA", "trip_unit_type": "electronic (Micrologic)"}}
+{"mpn": "C10L2TM100", "expect": {"frame_size_a": "100 A", "breaking_capacity_ka": "150 kA", "poles": "2"}}
+{"mpn": "C63F3ME630", "expect": {"breaking_capacity_ka": "36 kA", "trip_unit_type": "electronic"}}
+{"mpn": "C25H4MIC250", "expect": {"poles": "4", "breaking_capacity_ka": "70 kA"}}
+{"mpn": "C40F4TM320", "expect": {"frame_size_a": "400 A", "rated_current_a": "320 A"}}
+{"mpn": "C16H3MA", "expect": {"breaking_capacity_ka": "70 kA", "trip_unit_type": "magnetic only"}}
+// Lower case in, upper case out: catalogs are inconsistent about case and the engine normalises.
+{"mpn": "c25b3tm250", "expect": {"frame_size_a": "250 A", "breaking_capacity_ka": "25 kA"}, "note": "case-insensitive"}
+// Negative cases. A decoder that half-matches produces confident nonsense, so the grammar must reject outright.
+{"mpn": "C25X3TM250", "should_not_match": true, "note": "X is not a breaking-capacity letter"}
+{"mpn": "C99B3TM250", "should_not_match": true, "note": "99 is not a frame size"}
+{"mpn": "C25B5TM250", "should_not_match": true, "note": "5 poles does not exist in this family"}
+{"mpn": "C25B3ZZ250", "should_not_match": true, "note": "ZZ is not a trip unit"}
+{"mpn": "5SL6116-7", "should_not_match": true, "note": "a Siemens MCB - decoding it with this grammar would be confident nonsense"}
+{"mpn": "C25B3TM250X", "should_not_match": true, "note": "trailing junk; the pattern is anchored so a longer code cannot partially match"}
+{"mpn": "NSX250B", "should_not_match": true, "note": "the marketing name, not the order code"}

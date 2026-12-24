@@ -159,6 +159,17 @@ Re-running match is an upsert keyed on `match_result.line_id` (unique), and `mat
 - `ModelComparison` (test tool, runs only with `RFP_MODEL_COMPARE` set, see its header) extracts the same catalog pages with several models — Anthropic or OpenAI — through the production prompt and continuation loop, and records products, calls and token usage per model, so coverage and cost can be compared before switching `RFP_LLM_MODEL`.
 
 
+
+### Catalog source tiers (`service/catalog/`, `/decoders`)
+
+§4.1 routes by what exists, cheapest reliable source winning, and the tier decides the provenance a value is stored with — which decides whether a later write may overwrite it (`AttributeMerge`).
+
+- **T0 — `T0PriceListParser`.** The distributor's own price list: identity, `sellable` and price, and the only source allowed to assert any of them. Deterministic by design — no model reads a price list, because a mis-read price costs money directly. An unrecognised column is reported, never guessed at by position; an unrecognised status stays `null`, because "we cannot tell" is not "we do not sell it" and reading it as false would drop the SKU from every match.
+- **T1 — `BMEcatMapper`.** BMEcat with an ETIM payload, provenance `feed`. Pure code: a feed is already structured and a model could only make it worse. ETIM feature codes are opaque identifiers, so an unknown code goes to the **staging list** (§4.2 A3) ordered by how many products are waiting on it — guessing that `EF009999` means "depth" because its unit is mm would put an invented spec in at the second-highest provenance there is. The XML parser is hardened (no DOCTYPE, no external entities, no XInclude): a supplier's catalog file is untrusted input.
+- **T2 — `DecoderEngine` + `/decoders`.** Per-principal MPN grammars, provenance `decoder`, confidence 1.0. See `decoders/README.md` for why the engine refuses to guess and why `DecoderSuite` lives in `main`: §4.2 A3 says a pack failing its suite cannot deploy, so `DecoderEngine` will not load one, and the ≥30-case rule is checked alongside a coverage rule because the count alone is gameable.
+
+FAB-DIS, Icecat and GUDID mappers are not written. T3/T4/T5 are the existing LLM catalog parse and the (switched-off) crawler.
+
 ### Evaluation harness (`com.rfp.harness`, `/fixtures`, `/contracts`)
 
 The spec makes the harness central — §10: *phases are gated by harness numbers, not vibes* — so it is production code, not a test utility, and runs on every build.

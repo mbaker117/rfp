@@ -25,6 +25,8 @@ data class Product(
     val attributes: String = "{}",
     val source: String,
     val isStale: Boolean = false,
+    /** How sure the class is (§4.2 A5): 1 when the import used the class's own name, null when never recorded. */
+    val classConfidence: Float? = null,
     val crawlMissCount: Int = 0,
     val canonicalSourceUrl: String? = null,
     val lastObservedAt: Instant? = null,

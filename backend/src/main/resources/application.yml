@@ -107,6 +107,11 @@ rfp:
     # Pages per conversion. Only pages that hold a product are sent, cut out of the file, so an outage or a page
     # Docling cannot read costs this many pages their cell anchors and no more.
     pages-per-call: ${RFP_DOCLING_PAGES_PER_CALL:1}
+  embedding:
+    # Self-hosted text-embeddings-inference, used to recognise that a new class name means an existing class (§4.2 A5).
+    # Blank = off, with no hosted fallback, for the same reason as Docling. docker-compose runs it on 8085.
+    base-url: ${RFP_EMBEDDING_BASE_URL:}
+    timeout-seconds: ${RFP_EMBEDDING_TIMEOUT_SECONDS:120}
   documents:
     # Where registered source files are kept (§4.2 A1). The reviewer's source crop is rendered from these, so
     # losing the directory means losing every anchor's evidence, not just some cache.

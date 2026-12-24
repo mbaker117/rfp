@@ -21,6 +21,21 @@ interface ProductRepository : JpaRepository<Product, Long> {
     fun findBySupplierId(supplierId: Long): List<Product>
     fun findByProductClassId(classId: Long): List<Product>
 
+    /**
+     * Up to [perClass] distinct product names of each class, as `[class_id, name]`. Ordered by a hash of the name, so
+     * the sample is spread over the class and stays the same until the class gains a name that sorts into it.
+     */
+    @Query(
+        value = """
+            SELECT class_id, name FROM (
+                SELECT class_id, name, row_number() OVER (PARTITION BY class_id ORDER BY md5(name)) AS position
+                FROM (SELECT DISTINCT class_id, name FROM product WHERE class_id IN (:classIds)) names
+            ) ranked WHERE position <= :perClass ORDER BY class_id, position
+        """,
+        nativeQuery = true
+    )
+    fun sampleNamesByClass(classIds: Collection<Long>, perClass: Int): List<Array<Any>>
+
     // Catalog upload matching: lists, because generic names and shared part numbers can legitimately repeat.
     fun findAllBySupplierIdAndMpnIgnoreCase(supplierId: Long, mpn: String): List<Product>
     fun findAllBySupplierIdAndNameIgnoreCase(supplierId: Long, name: String): List<Product>

@@ -29,3 +29,6 @@ class DiffResolutionConverter : LowerCaseEnumConverter<CatalogDiff.Resolution>(C
 
 @Converter
 class DocumentKindConverter : LowerCaseEnumConverter<Document.Kind>(Document.Kind::class.java)
+
+@Converter
+class ClassAliasSourceConverter : LowerCaseEnumConverter<ClassAlias.Source>(ClassAlias.Source::class.java)

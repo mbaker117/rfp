@@ -13,6 +13,11 @@ import java.security.MessageDigest
 class CachedWindowReader(private val llmService: LlmService, private val cache: TenderWindowCacheRepository) : WindowReader {
     private val log = LoggerFactory.getLogger(javaClass)
 
+    override fun verify(system: String, user: String): LlmResponse =
+        cached(sha256("$VERIFICATION_PROMPT_VERSION|${llmService.verificationModels()}|$system|$user"), { LineVerifier.parse(it) != null }) {
+            llmService.verifyTenderFields(system, user)
+        }
+
     override fun read(system: String, user: String): LlmResponse {
         val key = sha256("$TENDER_PROMPT_VERSION|${llmService.tenderModels()}|$system|$user")
         return cached(key, { WindowAnswerParser.parse(it).let { a -> a.lines.isNotEmpty() || a.skips.isNotEmpty() } }) {

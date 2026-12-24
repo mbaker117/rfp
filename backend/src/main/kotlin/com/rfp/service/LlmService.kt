@@ -93,6 +93,7 @@ class LlmService(
             promptVersion = when (task) {
                 "parse_catalog_chunk" -> CATALOG_PROMPT_VERSION
                 "parse_tender_lines" -> com.rfp.service.tender.TENDER_PROMPT_VERSION
+                "verify_tender_fields" -> com.rfp.service.tender.VERIFICATION_PROMPT_VERSION
                 "transcribe_tender_page" -> com.rfp.service.tender.TRANSCRIPTION_PROMPT_VERSION
                 else -> null
             },
@@ -665,6 +666,11 @@ class LlmService(
      * is checked by [com.rfp.service.tender.TenderInterpreter]; this only makes the call.
      */
     fun readTenderWindow(system: String, user: String): LlmResponse = route("parse_tender_lines", llmClient, system, user)
+
+    /** Single fields read again (§5.1 E5). The prompt is [com.rfp.service.tender.LineVerifier]'s. */
+    fun verifyTenderFields(system: String, user: String): LlmResponse = route("verify_tender_fields", llmClient, system, user)
+
+    fun verificationModels(): String = router.modelsFor("verify_tender_fields", llmClient)
 
     /** A scanned tender page, typed out. The prompt is [com.rfp.service.tender.PageTranscriber]'s. */
     fun transcribeTenderPage(system: String, user: String, image: LlmImage): LlmResponse =

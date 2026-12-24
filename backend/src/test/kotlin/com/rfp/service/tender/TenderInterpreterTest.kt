@@ -220,6 +220,57 @@ class TenderInterpreterTest {
         assertThat(one("MCCB 63 A", """"attributes":[{"name":"rated_current_a","value":63,"unit":"A","source_span":"63 A"}]""").reasons).containsExactly(LOW_CONFIDENCE)
     }
 
+    // ------------------------------------------------------- E5: a second look
+
+    private fun doubtful(second: String?): Pair<TenderLineDraft, List<String>> {
+        val asked = mutableListOf<String>()
+        val first = """{"lines":[{"rows":[1],"class":"MCCB","description":"MCCB",${attribute("rated_current_a", "63", "A", "63 A", 0.4)}}]}"""
+        val reader = object : WindowReader {
+            override fun read(system: String, user: String) = LlmResponse(first, false)
+            override fun verify(system: String, user: String): LlmResponse {
+                asked += user
+                return LlmResponse(second ?: throw com.rfp.service.llm.BudgetExceededException(BigDecimal.TEN, BigDecimal.ONE, "tender 1"), false)
+            }
+        }
+        val line = TenderInterpreter(classes).interpret(TenderStructure("xlsx", listOf(row(1, "1.1", "MCCB 63 A"))), reader).lines.single()
+        return line to asked
+    }
+
+    @Test
+    fun `a doubtful value read the same again is no longer doubtful`() {
+        val (line, asked) = doubtful("""{"answers":[{"id":1,"value":0.063,"unit":"kA","source_span":"63 A"}]}""")
+        // 0.063 kA is the same current, but it is not what the row says.
+        assertThat(line.reasons).contains(REVERIFICATION_DISAGREED)
+
+        val (same, _) = doubtful("""{"answers":[{"id":1,"value":"63","unit":"amps","source_span":"63 A"}]}""")
+        assertThat(same.reasons).isEmpty()
+        assertThat(same.attributes.single().confidence).isGreaterThanOrEqualTo(0.7)
+
+        // The second reading must not be told what the first one said.
+        assertThat(asked.single()).contains("MCCB 63 A", "rated_current_a").doesNotContain("0.4", "confidence")
+        assertThat(asked.single().lines().single { "rated_current_a" in it }).doesNotContain("63")
+    }
+
+    @Test
+    fun `a line that copies a refuted value is flagged too`() {
+        val first = """{"lines":[{"rows":[1],"class":"MCCB","description":"MCCB",${attribute("rated_current_a", "63", "A", "63 A", 0.4)}},
+            {"rows":[2],"description":"same","inherit_from":"1.1"}]}"""
+        val reader = object : WindowReader {
+            override fun read(system: String, user: String) = LlmResponse(first, false)
+            override fun verify(system: String, user: String) = LlmResponse("""{"answers":[{"id":1,"value":null}]}""", false)
+        }
+        val rows = listOf(row(1, "1.1", "MCCB 63 A"), row(2, "1.2", "Same as 1.1"))
+        assertThat(TenderInterpreter(classes).interpret(TenderStructure("xlsx", rows), reader).lines[1].reasons).contains(REVERIFICATION_DISAGREED)
+    }
+
+    @Test
+    fun `a different or missing second answer keeps the line with a person`() {
+        assertThat(doubtful("""{"answers":[{"id":1,"value":null}]}""").first.reasons).containsExactly(REVERIFICATION_DISAGREED)
+        assertThat(doubtful("""{"answers":[]}""").first.reasons).containsExactly(LOW_CONFIDENCE)
+        assertThat(doubtful("nonsense").first.reasons).containsExactly(LOW_CONFIDENCE)
+        assertThat(doubtful(null).first.reasons).containsExactly(LOW_CONFIDENCE)       // no money for a second look
+    }
+
     // ------------------------------------------------------ classes and brands
 
     @Test

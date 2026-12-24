@@ -202,8 +202,8 @@ Exit: line coverage ≥99% on 3 real BOQs; field accuracy at target; review rate
 | P2.1 | Full Line Contract (`source` anchor, verbatim `raw_text`, per-field confidence, `source_span`, `brand_mentions`, `equal_allowed`, `standards[]`, `inherit_from`, `composite`, `skip_record`) | §5.1 E3, §13A | **DONE** — `tender_line.extracted` (V22), checked against the schema in a test; anchors and raw text come from code, not the model |
 | P2.2 | E4 validators V1–V7, above all V1 row reconciliation and V2 span grounding | §5.1 | **DONE** — `TenderInterpreter`, `LineValidator`. V6 flags composites and lists their parts; splitting is left to a person |
 | P2.3 | E2 deterministic structural parse: header detection, merged-cell propagation, hidden rows, table stitching | §5.1 | **DONE** — `TenderStructureParser`: numbered rows with anchors, from pdf, xls(x) and doc(x). PDF lines come from PDFBox and not Docling, which ran rows together when measured |
-| P2.4 | E1 triage per page | §5.1 | **DONE** — the format is read from the bytes; each PDF page goes to the text parser or is listed for vision, garbled text layers included. Those pages are transcribed one at a time by a vision model and stay flagged |
-| P2.5 | E5 targeted re-verification of low-confidence fields against the anchored region | §5.1 | MISSING |
+| P2.4 | E1 triage per page | §5.1 | **DONE** — the format is read from the bytes; each PDF page goes to the text parser or is listed for vision, garbled text layers included. Those pages are transcribed one at a time by a vision model |
+| P2.5 | E5 targeted re-verification of low-confidence fields against the anchored region | §5.1 | **DONE** — `LineVerifier` for doubtful values, `PageTranscriber.confirm` for scanned rows |
 | P2.6 | E6 review routing: flagged lines, side-by-side crop, bulk accept, write-back as `provenance='human'` | §5.1 | MISSING |
 | P2.7 | §5.3 cost guards: `tender.budget_usd`, 80% alert, 100% stop, partial delivery | §5.3 | **DONE** — window answers cached (V23), a spent budget keeps what was read and lists the rest as open lines, spend shown in `extraction_report`. The 80% alert is a log line only |
 | P2.8 | Windowed reading of the whole document, no truncation | §5.1 | **DONE** (PR #14) |
@@ -218,7 +218,7 @@ The production pipeline on the ten synthetic fixtures, with Claude Haiku's recor
 | line coverage | 82.43% | **100%** | ≥99% |
 | field accuracy | 49.60% | **98.41%** | not set |
 | false-confident | 96.43% | **4.62%** | ≤2% |
-| review rate | — | 16.92% | to be measured |
+| review rate | — | 10.77% | to be measured |
 
 **These are not evidence about real tenders.** The fixtures are ours, 65 lines in all (the stub cannot read the scanned one), and the prompt was revised once
 after seeing its misses on them. The answers came from Haiku subagents rather than API calls, so there is no token
@@ -228,6 +228,9 @@ missing `material` where the class name already says copper.
 Two checks came out of looking at misses, and neither is in the spec. An attribute named in another unit
 (`airflow_cfm`) was silently compared with nothing. And a figure the model leaves out ("100 x 50 mm") was invisible to
 every check on what it *did* return; it is now flagged, at a cost of one extra reviewed line.
+
+**The second look (E5)** has only been exercised on the scanned fixture, where it confirmed all four rows. No recorded
+answer had a value below the confidence floor, so for text rows it is covered by unit tests alone.
 
 **Scanned pages** are typed out by a vision model (`PageTranscriber`) and then go through the same checks as any
 other row. The one scanned fixture is clean, computer-drawn text, so it shows that the path works and nothing about

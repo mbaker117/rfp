@@ -133,7 +133,7 @@
       "type": "array",
       "items": {
         "enum": [
-          "low_confidence", "no_source_span", "qty_missing", "qty_mismatch_column", "qty_shared", "unit_unparseable",
+          "low_confidence", "reverification_disagreed", "no_source_span", "qty_missing", "qty_mismatch_column", "qty_shared", "unit_unparseable",
           "unit_mismatch", "value_not_in_span", "value_ambiguous", "value_implausible", "attribute_unmapped", "figure_unread", "composite_unsplit",
           "inherit_unresolved", "equal_allowed_ambiguous", "garbled_text", "hidden_row", "read_from_image", "row_unaccounted",
           "row_claimed_twice", "skip_overruled", "injection_attempt_detected"

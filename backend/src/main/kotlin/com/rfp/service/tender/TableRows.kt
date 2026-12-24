@@ -10,9 +10,10 @@ data class GridRow(
     /** Set by a reader that already knows the row is not a requirement, such as a watermark. */
     val autoSkip: SkipReason? = null,
     val fromImage: Boolean = false,
+    val confirmed: Boolean = false,
 )
 
-data class Heading(val cells: List<String>, val roles: List<ColumnRole>)
+data class Heading(val cells: List<String>, val roles: List<ColumnRole>, val doubtful: Boolean = false)
 
 /**
  * Turns grids into numbered [SourceRow]s: finds the heading row, fills merged and ditto cells from above, and drops
@@ -38,6 +39,7 @@ class TableRows {
     fun grid(grid: List<GridRow>, exactColumns: Boolean = true) {
         val idByIndex = mutableMapOf<Int, Int>()
         val resolvedByIndex = mutableMapOf<Int, List<String>>()
+        val doubtfulIds = mutableSetOf<Int>()
         var previous: SourceRow? = null
 
         // A grid whose width differs from the heading in force is another table, not a continuation of it.
@@ -52,7 +54,7 @@ class TableRows {
             val newRoles = if (row.autoSkip == null) TableHeadings.rolesOf(row.cells) else null
             if (newRoles != null) {
                 // The first heading and every repeat of it: neither is a requirement, and both are accounted for.
-                heading = Heading(row.cells, newRoles)
+                heading = Heading(row.cells, newRoles, doubtful = row.fromImage && !row.confirmed)
                 resolvedByIndex[index] = row.cells
                 add(SourceRow(id, row.cells, anchor = row.anchor, autoSkip = SkipReason.PAGE_FURNITURE, hidden = row.hidden))
                 previous = null
@@ -62,6 +64,7 @@ class TableRows {
             val roles = rolesFor(row, exactColumns)
             val resolved = row.cells.toMutableList()
             var inheritsFrom: Int? = null
+            val sources = mutableSetOf<Int>()
             var unresolved = false
             var sharedQty = false
 
@@ -73,7 +76,7 @@ class TableRows {
                     ColumnRole.ITEM, ColumnRole.PRICE -> Unit
                     else -> resolvedByIndex[from]?.getOrNull(column)?.takeIf { it.isNotBlank() }?.let {
                         resolved[column] = it
-                        inheritsFrom = idByIndex[from]
+                        inheritsFrom = idByIndex[from]?.also(sources::add)
                     }
                 }
             }
@@ -84,9 +87,13 @@ class TableRows {
                     unresolved = true
                 } else {
                     resolved[column] = above
-                    inheritsFrom = previous?.id
+                    inheritsFrom = previous?.id?.also(sources::add)
                 }
             }
+
+            // A misread heading mislabels every column under it, and a misread cell spreads to every ditto below it.
+            val doubtful = (row.fromImage && !row.confirmed) || (roles.isNotEmpty() && heading?.doubtful == true) || sources.any { it in doubtfulIds }
+            if (doubtful) doubtfulIds += id
 
             val built = SourceRow(
                 id = id,
@@ -101,6 +108,8 @@ class TableRows {
                 unresolvedDitto = unresolved,
                 sharedQty = sharedQty,
                 fromImage = row.fromImage,
+                confirmed = row.confirmed,
+                doubtful = doubtful,
             )
             resolvedByIndex[index] = resolved
             add(built)

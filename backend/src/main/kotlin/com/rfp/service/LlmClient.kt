@@ -26,6 +26,17 @@ interface LlmClient {
 
     fun callDetailed(systemPrompt: String, userMessage: String): LlmResponse =
         LlmResponse(call(systemPrompt, userMessage), truncated = false)
+
+    /** Whether [callWithImage] works. The router skips a model that cannot see when a task has a picture. */
+    val readsImages: Boolean get() = false
+
+    fun callWithImage(systemPrompt: String, userMessage: String, image: LlmImage): LlmResponse =
+        throw UnsupportedOperationException("${modelId()} cannot read images")
+}
+
+/** A picture sent with a prompt. */
+class LlmImage(val bytes: ByteArray, val mediaType: String) {
+    fun base64(): String = java.util.Base64.getEncoder().encodeToString(bytes)
 }
 
 private const val MAX_ERROR_DETAIL_CHARS = 300

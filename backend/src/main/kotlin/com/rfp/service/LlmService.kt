@@ -84,7 +84,7 @@ class LlmService(
      * bounds the attempts, falls back, checks the run's budget before each one, and writes the `llm_call` row.
      * This service keeps the prompts and the cache; it no longer decides how a call is made.
      */
-    private fun route(task: String, client: LlmClient, systemPrompt: String, userMessage: String): LlmResponse =
+    private fun route(task: String, client: LlmClient, systemPrompt: String, userMessage: String, image: LlmImage? = null): LlmResponse =
         router.call(
             task = task,
             default = client,
@@ -93,11 +93,13 @@ class LlmService(
             promptVersion = when (task) {
                 "parse_catalog_chunk" -> CATALOG_PROMPT_VERSION
                 "parse_tender_lines" -> com.rfp.service.tender.TENDER_PROMPT_VERSION
+                "transcribe_tender_page" -> com.rfp.service.tender.TRANSCRIPTION_PROMPT_VERSION
                 else -> null
             },
             budget = currentBudget.get(),
             tenderId = currentTenderId.get(),
             ingestId = currentIngestId.get(),
+            image = image,
         )
 
     /**
@@ -663,6 +665,12 @@ class LlmService(
      * is checked by [com.rfp.service.tender.TenderInterpreter]; this only makes the call.
      */
     fun readTenderWindow(system: String, user: String): LlmResponse = route("parse_tender_lines", llmClient, system, user)
+
+    /** A scanned tender page, typed out. The prompt is [com.rfp.service.tender.PageTranscriber]'s. */
+    fun transcribeTenderPage(system: String, user: String, image: LlmImage): LlmResponse =
+        route("transcribe_tender_page", llmClient, system, user, image)
+
+    fun transcriptionModels(): String = router.modelsFor("transcribe_tender_page", llmClient)
 
     /** The models a tender window may be answered by, for its cache key (§8.2). */
     fun tenderModels(): String = router.modelsFor("parse_tender_lines", llmClient)

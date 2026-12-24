@@ -126,8 +126,9 @@ class TenderInterpreter(
             }
         }
 
-        if (structure.visionPages.isNotEmpty()) {
-            run.issues += ExtractionIssue(ExtractionIssue.Kind.PAGE_UNREAD, "No readable text on page(s) ${structure.visionPages.joinToString()}; any items there are missing", pages = structure.visionPages)
+        if (structure.unreadPages.isNotEmpty()) {
+            val why = structure.unreadReason?.let { " ($it)" }.orEmpty()
+            run.issues += ExtractionIssue(ExtractionIssue.Kind.PAGE_UNREAD, "Page(s) ${structure.unreadPages.joinToString()} could not be read$why. Any items there are missing.", pages = structure.unreadPages)
         }
         val attempts = open.filter { Injection.isAttempt(it.evidence) }
         if (attempts.isNotEmpty()) {

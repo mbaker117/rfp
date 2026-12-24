@@ -4,6 +4,8 @@ import com.rfp.harness.FixtureDocuments
 import com.rfp.harness.FixtureLoader
 import com.rfp.harness.RecordedAnswers
 import com.rfp.harness.ReplayPipeline
+import com.rfp.service.tender.PageTranscriber
+import org.apache.pdfbox.Loader
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import java.nio.file.Files
@@ -34,6 +36,11 @@ class TenderAnswerRecorder {
                 val answer = dir.resolve("$slug-$key.answer.json")
                 if (!Files.exists(answer)) {
                     Files.writeString(dir.resolve("$slug-$key.prompt.txt"), "$system\n\n$user")
+                    Regex("""\[page (\d+)]""").find(user)?.let { match ->
+                        Loader.loadPDF(FixtureDocuments.bytesFor(loaded.fixture).first).use { pdf ->
+                            Files.write(dir.resolve("$slug-$key.png"), PageTranscriber.render(pdf, match.groupValues[1].toInt()).bytes)
+                        }
+                    }
                     throw Waiting()
                 }
                 Files.readString(answer).trim().also { used[key] = it }

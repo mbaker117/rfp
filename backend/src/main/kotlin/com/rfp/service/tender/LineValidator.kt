@@ -18,8 +18,9 @@ class LineValidator(classes: List<KnownClass>, private val confidenceFloor: Doub
         val reasons = mutableSetOf<ReviewReason>()
 
         if (rows.any { it.hidden }) reasons += HIDDEN_ROW
+        if (rows.any { it.fromImage }) reasons += READ_FROM_IMAGE
         if (rows.any { it.unresolvedDitto }) reasons += INHERIT_UNRESOLVED
-        if (Garble.score(evidence) > Garble.LINE_LIMIT) reasons += GARBLED_TEXT
+        if (Garble.score(evidence) > Garble.LINE_LIMIT || PageTranscriber.ILLEGIBLE in evidence) reasons += GARBLED_TEXT
         if (Injection.isAttempt(evidence)) reasons += INJECTION_ATTEMPT_DETECTED
 
         val known = answer.className?.let { classesByName[it.trim().lowercase()] }

@@ -66,6 +66,8 @@ data class SourceRow(
     val unresolvedDitto: Boolean = false,
     /** The quantity cell is merged over several rows, so one number covers all of them. */
     val sharedQty: Boolean = false,
+    /** Typed out from a picture by a model, so quoting from it proves less than quoting from the file. */
+    val fromImage: Boolean = false,
 ) {
     /** Verbatim, except that price cells are left out: a price never reaches a model (§0 rule 9). */
     val rawText: String get() = joined(cells)
@@ -85,9 +87,11 @@ data class SourceRow(
 data class TenderStructure(
     val format: String,
     val rows: List<SourceRow>,
-    /** Pages with no usable text layer. Only a vision model can read them (§5.1 E2). */
-    val visionPages: List<Int> = emptyList(),
+    /** Pages with no usable text layer that nothing could read either. */
+    val unreadPages: List<Int> = emptyList(),
     val pageCount: Int? = null,
+    /** Why [unreadPages] were not read, for the person who has to do something about it. */
+    val unreadReason: String? = null,
 ) {
     /** Rows the interpreter has to account for. */
     val open: List<SourceRow> get() = rows.filter { it.autoSkip == null }

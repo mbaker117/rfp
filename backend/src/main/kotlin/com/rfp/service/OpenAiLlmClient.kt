@@ -19,6 +19,8 @@ class OpenAiLlmClient(
     baseUrl = baseUrl.ifBlank { "https://api.openai.com/v1/" },
     maxTokens = maxTokens
 ) {
+    override val readsImages get() = true
+
     private companion object {
         const val DEFAULT_MODEL = "gpt-5-mini"
     }

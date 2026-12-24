@@ -27,6 +27,7 @@ open class TenderExtractionService(
     private val matchingService: MatchingEngineService,
     private val documentStore: DocumentStore,
     private val windowReader: WindowReader,
+    private val scanReader: ScanReader,
     private val llmCallRepo: LlmCallRepository,
     private val schemaService: AttributeSchemaService? = null,
     @Value("\${rfp.tender.chunk-chars:12000}") private val windowChars: Int = 12_000,
@@ -46,9 +47,10 @@ open class TenderExtractionService(
         try {
             val (document, _) = documentStore.register(bytes, tender.filename, Document.Kind.TENDER)
             tender = tenderRepo.save(tender.copy(documentId = document.id))
-            val structure = structureParser.parse(bytes, fileType)
             // Tag the calls so llm_call rolls up to cost per tender (§8.2).
-            val extraction = llmService.withTender(tenderId, tender.budgetUsd) { runExtraction(tender, structure) }
+            val extraction = llmService.withTender(tenderId, tender.budgetUsd) {
+                runExtraction(tender, structureParser.parse(bytes, fileType, scanReader))
+            }
             tenderRepo.save(tender.copy(extractionReport = mapper.writeValueAsString(report(tender, extraction))))
             matchingService.matchAsync(tenderId)
         } catch (e: Exception) {

@@ -32,6 +32,7 @@ class TenderExtractionServiceTest {
     private val service = TenderExtractionService(
         tenderRepo, tenderLineRepo, mockk(), mockk(), productClassRepo, attrDefRepo, llmService, structureParser, matchingService, documentStore,
         windowReader = { system, user -> llmService.readTenderWindow(system, user) }, llmCallRepo = llmCallRepo,
+        scanReader = { _, _ -> PageScan.Failed("no vision") },
     )
 
     private val tender = Tender(id = 1L, userId = 1L, filename = "boq.xlsx", fileType = "xlsx")
@@ -50,7 +51,7 @@ class TenderExtractionServiceTest {
         every { documentStore.register(any(), any(), any(), any(), any(), any(), any(), any()) } returns
             (Document(id = 77L, fileHash = "h", filename = "boq.xlsx", byteSize = 1, kind = Document.Kind.TENDER, storageUri = "file:x") to false)
         every { llmService.withTender(any(), any(), any<() -> TenderExtraction>()) } answers { thirdArg<() -> TenderExtraction>()() }
-        every { structureParser.parse(any(), any()) } returns TenderStructure("xlsx", listOf(
+        every { structureParser.parse(any(), any(), any()) } returns TenderStructure("xlsx", listOf(
             row(1, "1.1", "MCCB 0.1 kA, Bender RCMA470, no substitution", "4", "No."), row(2, "1.2", "Unknown thing", "2", "No.")))
     }
 

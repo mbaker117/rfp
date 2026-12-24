@@ -7,6 +7,9 @@ import com.fasterxml.jackson.module.kotlin.readValue
 import com.fasterxml.jackson.module.kotlin.registerKotlinModule
 import com.rfp.service.LlmResponse
 import com.rfp.service.tender.KnownClass
+import com.rfp.service.tender.PageScan
+import com.rfp.service.tender.PageTranscriber
+import com.rfp.service.tender.ScanReader
 import com.rfp.service.tender.TenderExtraction
 import com.rfp.service.tender.TenderInterpreter
 import com.rfp.service.tender.TenderStructureParser
@@ -47,7 +50,7 @@ class ReplayPipeline(
 ) : HarnessPipeline {
 
     override val name = "tender-extraction-replay"
-    override val capabilities = setOf("text-layer")
+    override val capabilities = setOf("text-layer", "ocr")
 
     override fun run(fixture: Fixture, document: ByteArray, format: String): PipelineOutput {
         val started = System.currentTimeMillis()
@@ -76,7 +79,12 @@ class ReplayPipeline(
     }
 
     fun extract(fixture: Fixture, document: ByteArray, format: String): TenderExtraction {
-        val structure = TenderStructureParser().parse(document, format)
+        // Keyed by page and not by picture: the picture is drawn with whatever font the machine has.
+        val scans = ScanReader { _, page ->
+            val cells = PageTranscriber.parse(answer(fixture.slug, PageTranscriber.SYSTEM, "${PageTranscriber.USER} [page $page]"))
+            PageScan.Read(PageTranscriber.gridRows(checkNotNull(cells) { "unusable transcription" }, page))
+        }
+        val structure = TenderStructureParser().parse(document, format, scans)
         val reader = WindowReader { system, user -> LlmResponse(answer(fixture.slug, system, user), truncated = false) }
         return TenderInterpreter(classes()).interpret(structure, reader)
     }

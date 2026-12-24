@@ -80,7 +80,7 @@ Exit: §4.4 acceptance criteria met on the pilot principal (≥95% classified, �
 | # | Deliverable | Spec | Status |
 |---|---|---|---|
 | P1.1 | `product_attribute` with per-value provenance, `source_anchor`, `value_canonical`, `confidence`, precedence merge | §3, rule 4 | **DONE** — V16 tenancy (`@TenantId` on every scoped entity), V17 `product_attribute` with DB-enforced invariants, `AttributeMerge` precedence. RLS deferred, see Product decisions |
-| P1.2 | Source tiers T0 (distributor file defines the SKU universe), T1/T2 (BMEcat/FAB-DIS/Icecat), decoder packs with ≥30-case suites | §4.1 | MISSING — products originate from LLM parses and the crawler |
+| P1.2 | Source tiers T0 (distributor file defines the SKU universe), T1/T2 (BMEcat/FAB-DIS/Icecat), decoder packs with ≥30-case suites | §4.1 | **PARTIAL** — T0 price-list parser, T1 BMEcat-ETIM mapper (XXE-hardened, unknown ETIM codes staged not guessed), T2 decoder engine with the Schneider ComPacT NSX pack (39 cases, suite enforced at load). FAB-DIS, Icecat and GUDID mappers are not written; no real T0 file has been loaded |
 | P1.3 | A2 triage (text coverage, table density, language, rotation → route) | §4.2 | MISSING |
 | P1.4 | A3 T3 parse with cell anchors and header schema induction | §4.2 | MISSING — PDFBox text strip only |
 | P1.5 | A6 deterministic validators (plausibility bounds, required-attribute completeness, MPN format, cross-field consistency, anchor presence) | §4.2 | MOSTLY MISSING |

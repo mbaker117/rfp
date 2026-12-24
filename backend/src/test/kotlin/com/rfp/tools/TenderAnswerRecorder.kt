@@ -36,9 +36,9 @@ class TenderAnswerRecorder {
                 val answer = dir.resolve("$slug-$key.answer.json")
                 if (!Files.exists(answer)) {
                     Files.writeString(dir.resolve("$slug-$key.prompt.txt"), "$system\n\n$user")
-                    Regex("""\[page (\d+)]""").find(user)?.let { match ->
+                    Regex("""\[page (\d+) (\w+)]""").find(user)?.let { match ->
                         Loader.loadPDF(FixtureDocuments.bytesFor(loaded.fixture).first).use { pdf ->
-                            Files.write(dir.resolve("$slug-$key.png"), PageTranscriber.render(pdf, match.groupValues[1].toInt()).bytes)
+                            Files.write(dir.resolve("$slug-$key.png"), PageTranscriber.render(pdf, match.groupValues[1].toInt(), PageTranscriber.Part.valueOf(match.groupValues[2])).bytes)
                         }
                     }
                     throw Waiting()

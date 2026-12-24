@@ -53,12 +53,52 @@ class PageTranscriberTest {
     }
 
     @Test
-    fun `lines from a picture always go to a person, and illegible text says so`() {
-        every { llm.transcribeTenderPage(any(), any(), any()) } returns LlmResponse(page, false)
+    fun `a line read once from a picture goes to a person, and illegible text says so`() {
+        every { llm.transcribeTenderPage(any(), any(), any()) } returns LlmResponse("nothing", false)
+        every { llm.transcribeTenderPage(any(), PageTranscriber.Part.WHOLE.prompt, any()) } returns LlmResponse(page, false)
         val lines = TenderInterpreter(emptyList()).interpret(parse()) { _, _ -> LlmResponse("{}", false) }.lines
 
         assertThat(lines.single { it.lineNo == "11.1" }.reasons).contains(ReviewReason.READ_FROM_IMAGE)
         assertThat(lines.single { it.lineNo == "11.4" }.reasons).contains(ReviewReason.GARBLED_TEXT)
+    }
+
+    @Test
+    fun `a row read the same twice is confirmed, one digit of difference is not`() {
+        val half = """{"rows":[["Item","Description","Qty","Unit"],["11.1","Oxygen  outlet","64","No."],["11.4","Outlet [illegible]","12","No."]]}"""
+        every { llm.transcribeTenderPage(any(), PageTranscriber.Part.WHOLE.prompt, any()) } returns LlmResponse(page.replace("""["11.4"""", """["11.2","Air outlet","48","No."],["11.4""""), false)
+        every { llm.transcribeTenderPage(any(), PageTranscriber.Part.UPPER.prompt, any()) } returnsMany
+            listOf(LlmResponse(half, false), LlmResponse("""{"rows":[["11.2","Air outlet","43","No."]]}""", false))
+
+        val rows = parse().open.associateBy { it.itemNo }
+
+        assertThat(rows.getValue("11.1").confirmed).isTrue()
+        assertThat(rows.getValue("11.2").confirmed).isFalse()
+        assertThat(rows.getValue("11.4").confirmed).describedAs("illegible twice is still illegible").isFalse()
+    }
+
+    @Test
+    fun `the same number in another column is not a confirmation`() {
+        val rows = PageTranscriber.gridRows(listOf(listOf("1", "Pump", "", "5"), listOf("2", "Fan", "3", "")), 1)
+        val confirmed = PageTranscriber.confirm(rows) { listOf(listOf("1", "Pump", "5", ""), listOf("2", "Fan", "3")) }
+        assertThat(confirmed.map { it.confirmed }).containsExactly(false, true)
+    }
+
+    @Test
+    fun `doubt about a heading or a repeated cell reaches the rows that depend on it`() {
+        fun rows(vararg confirmed: Boolean): List<SourceRow> {
+            val cells = listOf(listOf("Item", "Description", "Qty", "Unit"), listOf("1", "Pump", "5", "No."), listOf("2", "-do-", "3", "No."), listOf("3", "Fan", "3", "No."))
+            return TableRows().apply { grid(PageTranscriber.gridRows(cells, 1).mapIndexed { i, row -> row.copy(confirmed = confirmed[i]) }, exactColumns = false) }.all
+        }
+        assertThat(rows(true, true, true, true).map { it.doubtful }).containsOnly(false)
+        assertThat(rows(false, true, true, true).drop(1).map { it.doubtful }).containsOnly(true)
+        assertThat(rows(true, false, true, true).map { it.doubtful }).containsExactly(false, true, true, false)
+    }
+
+    @Test
+    fun `when the second reading fails the first stands, unconfirmed`() {
+        every { llm.transcribeTenderPage(any(), PageTranscriber.Part.WHOLE.prompt, any()) } returns LlmResponse(page, false)
+        every { llm.transcribeTenderPage(any(), PageTranscriber.Part.UPPER.prompt, any()) } throws BudgetExceededException(BigDecimal.TEN, BigDecimal.ONE, "tender 1")
+        assertThat(parse().let { it.unreadPages to it.open.count { row -> row.confirmed } }).isEqualTo(emptyList<Int>() to 0)
     }
 
     @Test

@@ -81,8 +81,10 @@ class ReplayPipeline(
     fun extract(fixture: Fixture, document: ByteArray, format: String): TenderExtraction {
         // Keyed by page and not by picture: the picture is drawn with whatever font the machine has.
         val scans = ScanReader { _, page ->
-            val cells = PageTranscriber.parse(answer(fixture.slug, PageTranscriber.SYSTEM, "${PageTranscriber.USER} [page $page]"))
-            PageScan.Read(PageTranscriber.gridRows(checkNotNull(cells) { "unusable transcription" }, page))
+            fun look(part: PageTranscriber.Part) =
+                PageTranscriber.parse(answer(fixture.slug, PageTranscriber.SYSTEM, "${part.prompt} [page $page ${part.name}]"))
+            val cells = checkNotNull(look(PageTranscriber.Part.WHOLE)) { "unusable transcription" }
+            PageScan.Read(PageTranscriber.confirm(PageTranscriber.gridRows(cells, page), ::look))
         }
         val structure = TenderStructureParser().parse(document, format, scans)
         val reader = WindowReader { system, user -> LlmResponse(answer(fixture.slug, system, user), truncated = false) }

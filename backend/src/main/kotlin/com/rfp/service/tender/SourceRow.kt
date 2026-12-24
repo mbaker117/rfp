@@ -68,6 +68,10 @@ data class SourceRow(
     val sharedQty: Boolean = false,
     /** Typed out from a picture by a model, so quoting from it proves less than quoting from the file. */
     val fromImage: Boolean = false,
+    /** Read from the picture twice, with the same result to the last digit. */
+    val confirmed: Boolean = false,
+    /** This row, the heading over it, or a row it takes a value from was read from a picture and not confirmed. */
+    val doubtful: Boolean = false,
 ) {
     /** Verbatim, except that price cells are left out: a price never reaches a model (§0 rule 9). */
     val rawText: String get() = joined(cells)

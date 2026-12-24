@@ -27,6 +27,9 @@ data class TenderExtraction(
 /** Sends one prompt and returns the answer; production routes it to a model, the harness replays a recorded one. */
 fun interface WindowReader {
     fun read(system: String, user: String): LlmResponse
+
+    /** The second look of §5.1 E5: its own task, so that it can be routed to another model. */
+    fun verify(system: String, user: String): LlmResponse = read(system, user)
 }
 
 /**
@@ -38,7 +41,7 @@ class TenderInterpreter(
     private val classes: List<KnownClass>,
     private val windowRows: Int = 40,
     private val windowChars: Int = 12_000,
-    confidenceFloor: Double = LineValidator.DEFAULT_CONFIDENCE_FLOOR,
+    private val confidenceFloor: Double = LineValidator.DEFAULT_CONFIDENCE_FLOOR,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
     private val validator = LineValidator(classes, confidenceFloor)
@@ -134,9 +137,12 @@ class TenderInterpreter(
         if (attempts.isNotEmpty()) {
             run.issues += ExtractionIssue(ExtractionIssue.Kind.INJECTION_ATTEMPT, "The document contains text addressed to an automated reader. It was ignored.", attempts.map { it.id })
         }
-        val lines = finish(run.lines.sortedBy { it.rows.first().id })
+        // Before inheritance is resolved, so that a line copying a value copies the confirmed one.
+        val verifier = LineVerifier(classes, confidenceFloor)
+        val verified = verifier.verify(run.lines.sortedBy { it.rows.first().id }, reader)
+        val lines = finish(verified)
         run.issues += DocumentChecks.numbering(lines) + DocumentChecks.statedCounts(structure, lines)
-        return TenderExtraction(lines, run.skipped.sortedBy { it.row.id }, run.issues, windows.size, run.calls)
+        return TenderExtraction(lines, run.skipped.sortedBy { it.row.id }, run.issues, windows.size, run.calls + verifier.calls)
     }
 
     /** Windows end just before an item starts, so that an item printed over several rows is never cut in two. */
@@ -204,7 +210,8 @@ class TenderInterpreter(
 
     private companion object {
         const val CONTEXT_ROWS = 3
-        val INHERITED_DOUBTS = setOf(VALUE_AMBIGUOUS, VALUE_NOT_IN_SPAN, VALUE_IMPLAUSIBLE, LOW_CONFIDENCE, EQUAL_ALLOWED_AMBIGUOUS, UNIT_MISMATCH)
+        val INHERITED_DOUBTS = setOf(VALUE_AMBIGUOUS, VALUE_NOT_IN_SPAN, VALUE_IMPLAUSIBLE, LOW_CONFIDENCE, REVERIFICATION_DISAGREED,
+            READ_FROM_IMAGE, EQUAL_ALLOWED_AMBIGUOUS, UNIT_MISMATCH)
         val REFERENCE = Regex("""\b(as|same|similar|like|ditto|identical|per)\b|مثل|نفس|كالبند|كما|مماثل""", RegexOption.IGNORE_CASE)
         fun key(lineNo: String) = ValueNormalizer.latinDigits(lineNo).trim().trimEnd('.', ')').lowercase()
     }

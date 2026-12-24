@@ -205,7 +205,16 @@ Both directions matter. **Accepting** records the *reviewer* as the source, not 
 
 A reviewer's typed value is parsed **strictly**: `ValueNormalizer.number` *extracts* a number from text, which is right for "36 kA" off a page and wrong here, where "IP54" would be stored as the number 54 — a different claim about a different property.
 
-No reviewer UI and no source crop yet; the crop needs the cell anchors P1.4 has not produced.
+
+**A1 acquire-and-register and the source crop** (`DocumentStore`, `SourceCropRenderer`, V19 `document`, `/admin/catalog-review`).
+
+A1 was built because A7 needs it. The reviewer's crop is rendered from the original file, and until V19 an uploaded catalog was parsed and thrown away — so every `source_anchor` pointed at a file nobody kept, and rule 4's traceability was a promise the system could not honour.
+
+`DocumentStore` is content-addressed: bytes live at `<rfp.documents.dir>/<ab>/<sha256>`, written to a temp name and moved so a crash cannot leave a truncated file at a path whose name promises a hash. The same bytes registered twice is a no-op, which is §4.2 A1's idempotency and what stops a second upload paying for a second parse. A row whose file is missing returns null **loudly** — silence would surface as a blank crop, which a reviewer reads as "no evidence".
+
+`SourceCropRenderer` cuts the anchored region out of a rendered page. PDF coordinates start bottom-left and image coordinates top-left, so the y axis is flipped — get it wrong and the crop shows the same distance from the wrong edge, which looks plausible and is the wrong row. No anchor, a page outside the document, or an unreadable anchor all return **null rather than a blank image**: null is a claim about us, a blank image is a claim about the document.
+
+The UI is keyboard-first per §13E (`j`/`k`, `a`, `r`, `f`). The crop is **fetched with the token and shown as a blob URL**, not pointed at with `<img src>` — a browser image request carries no `Authorization` header, so the admin-only endpoint would 401 and the panel would show a broken image. Both buttons name what they do: rejecting is not a no-op, it confirms the existing value as human-verified.
 
 ### Evaluation harness (`com.rfp.harness`, `/fixtures`, `/contracts`)
 
@@ -227,7 +236,7 @@ Stateless JWT (jjwt), BCrypt hashes, `app_user` table. `JwtUtil.generateToken(us
 
 ### Database
 
-Flyway owns the schema (`ddl-auto: validate`) — every column change needs a new `V{N}__description.sql`. V1/V2 created the original `company`/`instrument` tables; **V3 (`specta_schema`) introduced the current model** and V8–V10 added the crawl tables and product identity key, V11 the catalog chunk cache, V12 an index for item-number matching, V13 spec-name aliases, V14 the `llm_call` telemetry table, V15 `tender.budget_usd`, V16 tenancy, V17 `product_attribute`, and V18 `catalog_diff`. JSON attribute bags (`product.attributes`, `tender_line.attributes`) are `jsonb` columns mapped as `String` with `@JdbcTypeCode(SqlTypes.JSON)`.
+Flyway owns the schema (`ddl-auto: validate`) — every column change needs a new `V{N}__description.sql`. V1/V2 created the original `company`/`instrument` tables; **V3 (`specta_schema`) introduced the current model** and V8–V10 added the crawl tables and product identity key, V11 the catalog chunk cache, V12 an index for item-number matching, V13 spec-name aliases, V14 the `llm_call` telemetry table, V15 `tender.budget_usd`, V16 tenancy, V17 `product_attribute`, V18 `catalog_diff`, and V19 `document`. JSON attribute bags (`product.attributes`, `tender_line.attributes`) are `jsonb` columns mapped as `String` with `@JdbcTypeCode(SqlTypes.JSON)`.
 
 ### Frontend
 

@@ -1,4 +1,4 @@
-import type { Supplier, RfpReport, AdminUser, AdminProduct, AdminTender, PageResult, IngestRecord, SelectedProduct, ProposalAlternative, ProposalLine, Proposal, ProductSearchResult, CrawlRunSummary, CrawlRunDetail, TenderSummary } from './types';
+import type { Supplier, RfpReport, AdminUser, AdminProduct, AdminTender, PageResult, IngestRecord, SelectedProduct, ProposalAlternative, ProposalLine, Proposal, ProductSearchResult, CrawlRunSummary, CrawlRunDetail, TenderSummary, ReviewQueue } from './types';
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
 
@@ -169,6 +169,37 @@ export const api = {
   },
 
   admin: {
+    // §4.2 A7's review queue. Every action here writes at provenance='human', which outranks every machine
+    // source, so these are the most consequential writes the UI can make.
+    async catalogReview(
+      token: string,
+      params: { page?: number; size?: number; change?: string } = {},
+    ): Promise<ReviewQueue> {
+      const query = new URLSearchParams();
+      if (params.page !== undefined) query.set('page', String(params.page));
+      if (params.size !== undefined) query.set('size', String(params.size));
+      if (params.change) query.set('change', params.change);
+      const res = await fetch(`${BASE}/admin/catalog-review?${query}`, { headers: authHeaders(token) });
+      return json<ReviewQueue>(res);
+    },
+
+    async resolveReview(id: number, action: 'accept' | 'reject', token: string): Promise<void> {
+      const res = await fetch(`${BASE}/admin/catalog-review/${id}/${action}`, {
+        method: 'POST',
+        headers: authHeaders(token),
+      });
+      if (!res.ok) throw await apiError(res);
+    },
+
+    async fixReview(id: number, value: string, token: string): Promise<void> {
+      const res = await fetch(`${BASE}/admin/catalog-review/${id}/fix`, {
+        method: 'POST',
+        headers: authHeaders(token),
+        body: JSON.stringify({ value }),
+      });
+      if (!res.ok) throw await apiError(res);
+    },
+
     async listUsers(token: string): Promise<AdminUser[]> {
       const res = await fetch(`${BASE}/admin/users`, { headers: authHeaders(token) });
       return json<AdminUser[]>(res);

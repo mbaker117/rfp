@@ -120,6 +120,10 @@ class TenderReviewServiceTest {
         refuse(LineEdit(className = "Breakers"), "no product class")
         refuse(LineEdit(className = "MCCB", attributes = mapOf("rated_current_a" to AttributeEdit("IP54"))), "is a number")
         refuse(LineEdit(className = "MCCB", attributes = mapOf("rated_current_a" to AttributeEdit("5", "bar"))), "cannot be converted")
+        refuse(LineEdit(attributes = mapOf("bore" to AttributeEdit("1E999999999"))), "not a usable number")
+        refuse(LineEdit(attributes = mapOf("bore" to AttributeEdit("1E-999999999"))), "not a usable number")
+        refuse(LineEdit(attributes = mapOf("bore" to AttributeEdit("9".repeat(600)))), "too long")
+        refuse(LineEdit(attributes = (1..101).associate { "a$it" to AttributeEdit("1") }), "Too many")
         assertThat(saved).isEmpty()
     }
 

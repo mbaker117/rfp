@@ -192,7 +192,7 @@ class LineValidator(classes: List<KnownClass>, private val confidenceFloor: Doub
         Regex("(?<![\\p{L}])${Regex.escape(unit)}(?![\\p{L}])").containsMatchIn(Grounding.normalize(text))
 
     private fun numberOf(text: String): BigDecimal? =
-        SpecNumbers.parse(ValueNormalizer.latinDigits(text))?.let(BigDecimal::valueOf)
+        SpecNumbers.parse(ValueNormalizer.latinDigits(text))?.takeIf { it.isFinite() }?.let(BigDecimal::valueOf)?.let(Quantities::sane)
 
     private fun canonical(attributes: List<LineAttribute>, known: KnownClass?, reasons: MutableSet<ReviewReason>): Map<String, Any> =
         attributes.associate { attribute ->

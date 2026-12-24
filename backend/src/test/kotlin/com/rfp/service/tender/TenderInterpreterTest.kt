@@ -120,6 +120,17 @@ class TenderInterpreterTest {
     }
 
     @Test
+    fun `an absurd number from the model is dropped`() {
+        listOf("1E999999999", "1E-999999999").forEach { value ->
+            assertThat(one("MCCB 63 A", attribute("rated_current_a", value, "A", "63 A")).canonical).describedAs(value).isEmpty()
+        }
+        // Sent as text it is only text, and it goes to a person.
+        assertThat(one("MCCB 63 A", attribute("rated_current_a", "\"1E999999999\"", "A", "63 A")).reasons).contains(VALUE_AMBIGUOUS, VALUE_NOT_IN_SPAN)
+        assertThat(Quantities.sane(BigDecimal("0.00001"))).isNotNull()
+        assertThat(Quantities.sane(BigDecimal("1000000"))).isNotNull()
+    }
+
+    @Test
     fun `a unit the row does not print is refused`() {
         assertThat(one("MCCB 25 A", attribute("breaking_capacity_ka", "25", "kA", "25")).reasons).contains(UNIT_MISMATCH)
         assertThat(one("MCCB 25 kA", attribute("breaking_capacity_ka", "25", "kA", "25 kA")).reasons).isEmpty()

@@ -63,6 +63,7 @@ open class TenderReviewService(
     @Transactional
     open fun edit(tender: Tender, lineId: Long, edit: LineEdit, userId: Long): TenderLine {
         requireSettled(tender)
+        requireSize(edit)
         val line = lineOf(tender, lineId)
         val contract = contractOf(line)
 
@@ -169,6 +170,12 @@ open class TenderReviewService(
         return LineQty(value, (edit.qtyUnit ?: line.qtyUnit)?.trim()?.ifEmpty { null }, 1.0, null, human = true)
     }
 
+    private fun requireSize(edit: LineEdit) {
+        require(edit.attributes.size <= MAX_ATTRIBUTES) { "Too many properties in one change" }
+        val texts = listOfNotNull(edit.qty, edit.qtyUnit, edit.className) + edit.attributes.flatMap { (name, a) -> listOfNotNull(name, a.value, a.unit) }
+        require(texts.all { it.length <= MAX_TEXT } && (edit.description?.length ?: 0) <= MAX_DESCRIPTION) { "A value is too long" }
+    }
+
     private fun edited(current: List<LineAttribute>, edits: Map<String, AttributeEdit>, known: KnownClass?): List<LineAttribute> {
         val changed = edits.mapNotNull { (name, edit) ->
             require(NAME.matches(name)) { "'$name' is not a valid attribute name" }
@@ -187,14 +194,21 @@ open class TenderReviewService(
         }
         val number = SpecNumbers.parse(ValueNormalizer.latinDigits(text))
         // As typed: through a double, 150 would come back as 150.0.
-        val exact = number?.let { ValueNormalizer.latinDigits(text).toBigDecimalOrNull() ?: BigDecimal.valueOf(it) }
+        val exact = number?.let {
+            requireNotNull(Quantities.sane(ValueNormalizer.latinDigits(text).toBigDecimalOrNull() ?: it.takeIf(Double::isFinite)?.let(BigDecimal::valueOf))) { "$name is not a usable number" }
+        }
         if (def?.datatype != "numeric") return if (def == null && exact != null) exact else text
         requireNotNull(number) { "$name is a number; '$text' is not" }
         require(def.unit == null || unit == null || Units.convert(number, unit, def.unit) != null) { "$name is measured in ${def.unit}; '$unit' cannot be converted to it" }
         return exact!!
     }
 
-    private companion object { val NAME = Regex("[a-z][a-z0-9_]*") }
+    private companion object {
+        val NAME = Regex("[a-z][a-z0-9_]*")
+        const val MAX_ATTRIBUTES = 100
+        const val MAX_TEXT = 500
+        const val MAX_DESCRIPTION = 10_000
+    }
 }
 
 private fun TenderLineDraft.editableFields(): Map<String, Any?> = mapOf(

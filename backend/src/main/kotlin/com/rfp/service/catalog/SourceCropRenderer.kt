@@ -2,7 +2,6 @@ package com.rfp.service.catalog
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.pdfbox.Loader
-import org.apache.pdfbox.rendering.PDFRenderer
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import java.awt.image.BufferedImage
@@ -39,9 +38,8 @@ class SourceCropRenderer {
                     return null
                 }
                 // An uploaded file chooses its own page size; an enormous one would otherwise exhaust the heap here.
-                val box = document.getPage(index).cropBox
-                val safeDpi = minOf(dpi, MAX_SIDE_PIXELS * 72f / maxOf(box.width, box.height, 1f))
-                val rendered = PDFRenderer(document).renderImageWithDPI(index, safeDpi)
+                val safeDpi = PageRenderer.dpiFor(document, anchor.page, dpi, MAX_SIDE_PIXELS)
+                val rendered = PageRenderer.render(document, anchor.page, safeDpi)
                 val image = anchor.bbox?.let { crop(rendered, it, safeDpi, document.getPage(index).mediaBox.height) }
                     ?: rendered
                 ByteArrayOutputStream().also { ImageIO.write(image, "png", it) }.toByteArray()

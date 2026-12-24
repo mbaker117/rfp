@@ -82,7 +82,7 @@ Exit: §4.4 acceptance criteria met on the pilot principal (≥95% classified, �
 | P1.1 | `product_attribute` with per-value provenance, `source_anchor`, `value_canonical`, `confidence`, precedence merge | §3, rule 4 | **DONE** — V16 tenancy (`@TenantId` on every scoped entity), V17 `product_attribute` with DB-enforced invariants, `AttributeMerge` precedence. RLS deferred, see Product decisions |
 | P1.2 | Source tiers T0 (distributor file defines the SKU universe), T1/T2 (BMEcat/FAB-DIS/Icecat), decoder packs with ≥30-case suites | §4.1 | **PARTIAL** — T0 price-list parser, T1 BMEcat-ETIM mapper (XXE-hardened, unknown ETIM codes staged not guessed), T2 decoder engine with the Schneider ComPacT NSX pack (39 cases, suite enforced at load). FAB-DIS, Icecat and GUDID mappers are not written; no real T0 file has been loaded |
 | P1.3 | A2 triage (text coverage, table density, language, rotation → route) | §4.2 | **DONE** — `DocumentTriage`, deterministic. A page with no text is routed by whether it carries an *image*: a scan needs vision, a blank page needs nothing, and character count alone cannot tell them apart |
-| P1.4 | A3 T3 parse with cell anchors and header schema induction | §4.2 | MISSING — PDFBox text strip only |
+| P1.4 | A3 T3 parse with cell anchors and header schema induction | §4.2 | **DONE (client and induction); UNVERIFIED against a live service** — `DoclingClient` calls self-hosted `docling-serve` (added to `docker-compose.yml`, no hosted default anywhere), `HeaderSchemaInduction` maps headers lexicon-first and asks a model **once per document** for the rest. Tests run against a recorded DoclingDocument response; nothing here can start the container, so the mapping is verified and a real Docling build's output is not |
 | P1.5 | A6 deterministic validators (plausibility bounds, required-attribute completeness, MPN format, cross-field consistency, anchor presence) | §4.2 | **DONE** — `CatalogValidator`, no LLM (§8.1 code-only row). Several tests pin down what must *not* be flagged, since "the reviewer touches only flagged records" fails equally in both directions |
 | P1.6 | A7 review queue + reviewer UI with rendered source crop | §4.2 | **DONE** — `CatalogReviewService` + `/admin/catalog-review` (keyboard-first, §13E) + `SourceCropRenderer`. Needed §4.2 **A1** as well: `DocumentStore` content-addresses source files (V19 `document`), because until now a catalog was parsed and discarded and every anchor pointed at a file nobody kept |
 | P1.7 | A8 publish: precedence merge, version increment, index refresh | §4.2 | **DONE (merge and diffs)** — `CatalogPublisher` applies the precedence merge and raises `catalog_diff` rows (V18); a refusal that agrees with the catalog raises nothing, because a queue of non-events trains reviewers to ignore it. Index refresh waits on the indexes (P3) |
@@ -109,16 +109,14 @@ So P1 is **built but ungated**. What it needs is not more code:
 1. A real T0 price list from the pilot principal, which §4.1 makes the thing that defines the SKU universe.
 2. A labelling session with the pilot's sales engineer — which §9 points out is *also* a discovery activity, not
    just a QA chore.
-
-Until then the honest status is that the catalog machinery exists, is tested, and has never been run against a
-real principal's data.
-
 ### What P1 did not build
 
-- **P1.4's Docling-based T3 parse with cell anchors.** §4.2 A3 names Docling specifically, self-hosted, because
-  catalogs must not leave Specta infrastructure. There is no JVM equivalent, and PDFBox text positions are not
-  table cell boundaries. The current LLM catalog parse stands in, without anchors — which is why
-  `CatalogValidator`'s anchor check will flag every parsed value until this lands.
+- ~~P1.4's Docling-based T3 parse with cell anchors~~ — **built**: `DoclingClient` against self-hosted
+  `docling-serve`, now a service in `docker-compose.yml`, with no hosted default anywhere in the code because
+  §4.2 A3 requires that catalogs never leave Specta infrastructure. Still **unverified against a running
+  container** — nothing in this environment can start one, so the response mapping is tested against a recorded
+  DoclingDocument and a real build's output is not. Wiring it into the ingest path, and backfilling anchors on
+  the products already parsed without them, both remain.
 - ~~The reviewer UI (P1.6)~~ — **done**, together with A1 document storage, which it turned out to require: the crop needs
   the original file, and nothing was keeping one.
 - **The embedding rung of A5** (P1.8), which needs pgvector and an embedding model.

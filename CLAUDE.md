@@ -57,7 +57,7 @@ docker compose up --build        # postgres + backend + frontend
 docker compose up db -d          # just Postgres (rfp/rfp/rfp on 5432) for local dev
 ```
 
-Env vars (`.env` in repo root, see `.env.example`): `JWT_SECRET` (≥32 chars), `RFP_LLM_PROVIDER` (`anthropic`|`openai`|`deepseek`), and a key per provider — `RFP_LLM_ANTHROPIC_API_KEY`, `RFP_LLM_OPENAI_API_KEY`, `RFP_LLM_DEEPSEEK_API_KEY` — so all three can stay set and switching provider is one line. `RFP_LLM_API_KEY` serves whichever provider has no key of its own. `RFP_LLM_MODEL` and `RFP_LLM_BASE_URL` are optional; blank means the provider's default (`claude-sonnet-4-6` / `gpt-5-mini` / `deepseek-flash`). `RFP_CRAWLER_ENABLED` (default `false`) switches the website crawler on; the frontend mirror is `NEXT_PUBLIC_CRAWLER_ENABLED`. `RFP_LLM_CATALOG_BUDGET_USD` caps spend per catalog import (0 = off); a tender's own ceiling is its `budget_usd` column.
+Env vars (`.env` in repo root, see `.env.example`): `JWT_SECRET` (≥32 chars), `RFP_LLM_PROVIDER` (`anthropic`|`openai`|`deepseek`), and a key per provider — `RFP_LLM_ANTHROPIC_API_KEY`, `RFP_LLM_OPENAI_API_KEY`, `RFP_LLM_DEEPSEEK_API_KEY` — so all three can stay set and switching provider is one line. `RFP_LLM_API_KEY` serves whichever provider has no key of its own. `RFP_LLM_MODEL` and `RFP_LLM_BASE_URL` are optional; blank means the provider's default (`claude-sonnet-4-6` / `gpt-5-mini` / `deepseek-flash`). `RFP_CRAWLER_ENABLED` (default `false`) switches the website crawler on; the frontend mirror is `NEXT_PUBLIC_CRAWLER_ENABLED`. `RFP_DOCLING_BASE_URL` points at the self-hosted Docling service (blank = T3 table parsing unavailable, by design); `RFP_DOCUMENTS_DIR` is where registered source files are kept. `RFP_LLM_CATALOG_BUDGET_USD` caps spend per catalog import (0 = off); a tender's own ceiling is its `budget_usd` column.
 
 Admin access is granted by editing the DB directly, then re-logging in (the role is a JWT claim):
 `UPDATE app_user SET role = 'ADMIN' WHERE username = '...';`
@@ -205,6 +205,17 @@ Both directions matter. **Accepting** records the *reviewer* as the source, not 
 
 A reviewer's typed value is parsed **strictly**: `ValueNormalizer.number` *extracts* a number from text, which is right for "36 kA" off a page and wrong here, where "IP54" would be stored as the number 54 — a different claim about a different property.
 
+
+
+**T3 table parsing** (`service/catalog/docling/`, the `docling` service in `docker-compose.yml`).
+
+§4.2 A3 names Docling specifically and says *self-hosted*, because catalogs must never leave Specta infrastructure whatever a hosted parser's quality. There is therefore **no hosted default anywhere in the code**: a blank `rfp.docling.base-url` reaches nothing rather than quietly reaching someone else's service.
+
+Docling is Python, so `DoclingClient` is an HTTP boundary. It returns a result carrying an error rather than throwing — §4.1 routes to Docling *first* and falls back, so an outage should cost table structure, not the whole import — and a schema change degrades to "no tables found". One detail that matters: Docling's bbox has `t` as the top edge in a bottom-left origin, so it is reordered to the renderer's `[x0, y0, x1, y1]`; passing it through unchanged crops the wrong band or nothing.
+
+`HeaderSchemaInduction` maps headers lexicon-first, and asks a model **once per document for all unmapped headers together** — not per header, and emphatically not per table, since a 200-page catalog repeats its header row on every page. An unmapped header is staged for a human rather than guessed: a wrong mapping files a real value under the wrong attribute and nothing downstream can tell. A row that mapped nothing is not emitted as a record, because a product with no attributes looks like a parse success and is a parse failure.
+
+**Not yet wired into the ingest path**, and the tests run against a recorded DoclingDocument response — nothing in a dev environment starts the container, so the mapping is verified and a live build's output is not.
 
 **A1 acquire-and-register and the source crop** (`DocumentStore`, `SourceCropRenderer`, V19 `document`, `/admin/catalog-review`).
 

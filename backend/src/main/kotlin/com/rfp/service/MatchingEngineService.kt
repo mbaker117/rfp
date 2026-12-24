@@ -51,6 +51,7 @@ open class MatchingEngineService(
     private val productPriceRepo: ProductPriceRepository,
     private val index: MatchIndex,
     private val filter: HardFilter,
+    private val retriever: ProductRetriever,
 ) {
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
 
@@ -111,7 +112,7 @@ open class MatchingEngineService(
             brand != null && !filter.carries(scope, brand.value.txt) ->
                 Outcome(null, NOT_FOUND, MatchReason.BRAND_NOT_CARRIED, nearest(pool, requirements), requirements)
             else -> {
-                val chosen = rank(RelaxationLadder.climb(pool, requirements))
+                val chosen = retriever.order(scope.tenantId, searchText(line), RelaxationLadder.climb(pool, requirements))
                 val best = chosen.firstOrNull() ?: return Outcome(null, NOT_FOUND, MatchReason.NO_COMPLIANT_PRODUCT, nearest(pool, requirements), requirements)
                 val others = (chosen.drop(1) + nearest(pool, requirements).filter { c -> chosen.none { it.productId == c.productId } }).take(MAX_ALTERNATIVES)
                 val reason = when {
@@ -124,9 +125,13 @@ open class MatchingEngineService(
         }
     }
 
+    /** What the line says, make and model included: the description leaves those out. */
+    private fun searchText(line: TenderLine): String = listOfNotNull(line.description, line.rawText.takeIf { it != line.description }).joinToString(" ")
+
     /** The product the line names outright, by its part number or by its full name. */
     private fun named(line: TenderLine, attributes: Map<String, Any?>, scope: Scope): Product? {
-        fun offered(products: List<Product>) = products.firstOrNull { it.lifecycle == "active" && it.sellable != false }
+        // Only when it is one product: catalog names are generic, and picking the first of five "NSX breaker" is a guess.
+        fun offered(products: List<Product>) = products.filter { it.lifecycle == "active" && it.sellable != false }.singleOrNull()
         val name = line.description?.trim()?.takeIf { it.isNotEmpty() }
         return listOfNotNull(attributes["mpn"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }, name).firstNotNullOfOrNull { text ->
             offered(productRepo.findBySupplierIdInAndIsStaleAndMpnIgnoreCase(scope.supplierIds.toList(), false, text))

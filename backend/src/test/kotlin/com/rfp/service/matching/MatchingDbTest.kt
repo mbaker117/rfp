@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.rfp.domain.*
 import com.rfp.repository.*
 import com.rfp.service.MatchingEngineService
+import com.rfp.service.embedding.EmbeddingClient
 import jakarta.persistence.EntityManager
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
@@ -30,7 +31,16 @@ class MatchingDbTest(
     private lateinit var mccb: ProductClass
     private lateinit var tender: Tender
     private val index by lazy { MatchIndex(jdbc) }
-    private val engine by lazy { MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, index, HardFilter(jdbc)) }
+    private val engine by lazy { MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, index, HardFilter(jdbc), ProductRetriever(jdbc, embeddings)) }
+
+    /** Off unless a test sets [meaning]. */
+    private var meaning: ((String) -> FloatArray)? = null
+    private val embedded = mutableListOf<String>()
+    private val embeddings = object : EmbeddingClient() {
+        override val configured get() = meaning != null
+        override fun model() = "test"
+        override fun embed(texts: List<String>) = texts.map { embedded += it; meaning!!(it) }
+    }
 
     @BeforeEach
     fun setUp() {
@@ -193,6 +203,57 @@ class MatchingDbTest(
         product("any", "poles" to 4)
         assertThat(match("poles" to 4, productClass = null).reason).isEqualTo("class_uncertain")
         assertThat(match().let { it.status to it.reason }).isEqualTo("partial" to "nothing_to_check")
+    }
+
+    // --------------------------------------------------------------- order of fit (M2)
+
+    @Test
+    fun `among products that comply, the one the line describes comes first`() {
+        product("plug-in breaker for panels", "poles" to 4)
+        val right = product("motor protection breaker with shunt trip", "poles" to 4)
+        product("breaker", "poles" to 4)
+        assertThat(match("poles" to 4, description = "breaker for motor protection, shunt trip").product?.id).isEqualTo(right.id)
+    }
+
+    @Test
+    fun `a part number that is nearly right outweighs ordinary words`() {
+        product("moulded case circuit breaker four pole", "XX99999", { it }, "poles" to 4)
+        val right = product("NSX", "C25B3TM250", { it }, "poles" to 4)
+        assertThat(match("poles" to 4, description = "moulded case circuit breaker four pole C25B3TM25").product?.id).isEqualTo(right.id)
+    }
+
+    @Test
+    fun `variants of one product take one place, and different products keep theirs`() {
+        (1..4).forEach { product("NSX breaker", "C25B3TM25$it", { p -> p }, "poles" to 4) }
+        product("NSX breaker", "ZZ-1000-9", { it }, "poles" to 4)
+        val result = match("poles" to 4, description = "nsx breaker")
+        assertThat((listOf(result.product!!.mpn) + result.others().filter { it["relaxations"].isEmpty }.map { it["mpn"].asText() }).map { it!!.take(3) }.toSet()).containsExactlyInAnyOrder("C25", "ZZ-")
+    }
+
+    @Test
+    fun `meaning finds what shares no word, and a vector is made once`() {
+        product("enclosure heater", "poles" to 4)
+        val right = product("anti-condensation element", "poles" to 4)
+        meaning = { if ("condensation" in it || "moisture" in it) floatArrayOf(1f, 0f) else floatArrayOf(0f, 1f) }
+
+        assertThat(match("poles" to 4, description = "moisture prevention").product?.id).isEqualTo(right.id)
+        val made = embedded.size
+        match("poles" to 4, description = "moisture prevention")
+        assertThat(embedded.size - made).describedAs("only the two lines' own texts, no product").isEqualTo(2)
+    }
+
+    @Test
+    fun `without the embedding server the words still decide, and search signs are only text`() {
+        val right = product("cable gland brass", "poles" to 4)
+        product("steel gland", "poles" to 4)
+        meaning = { throw java.io.IOException("down") }
+        assertThat(match("poles" to 4, description = "brass & ! ( | 'gland' :* \\ <->").product?.id).isEqualTo(right.id)
+    }
+
+    @Test
+    fun `fusion rewards agreement between the rankings`() {
+        val fused = ProductRetriever.fuse(listOf(listOf(1L, 2L, 3L), listOf(4L, 2L, 5L)))
+        assertThat(fused.maxBy { it.value }.key).isEqualTo(2L)
     }
 
     // -------------------------------------------------------------------- the index

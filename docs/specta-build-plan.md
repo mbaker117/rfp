@@ -201,8 +201,8 @@ Exit: line coverage ≥99% on 3 real BOQs; field accuracy at target; review rate
 |---|---|---|---|
 | P2.1 | Full Line Contract (`source` anchor, verbatim `raw_text`, per-field confidence, `source_span`, `brand_mentions`, `equal_allowed`, `standards[]`, `inherit_from`, `composite`, `skip_record`) | §5.1 E3, §13A | MISSING — 5 fields of it exist |
 | P2.2 | E4 validators V1–V7, above all V1 row reconciliation and V2 span grounding | §5.1 | MISSING |
-| P2.3 | E2 deterministic structural parse: header detection, merged-cell propagation, hidden rows, table stitching | §5.1 | MISSING — cells flattened to text |
-| P2.4 | E1 triage per page | §5.1 | MISSING — extension sniff only |
+| P2.3 | E2 deterministic structural parse: header detection, merged-cell propagation, hidden rows, table stitching | §5.1 | **DONE** — `TenderStructureParser`: numbered rows with anchors, from pdf, xls(x) and doc(x). PDF lines come from PDFBox and not Docling, which ran rows together when measured |
+| P2.4 | E1 triage per page | §5.1 | **DONE** — the format is read from the bytes; each PDF page goes to the text parser or is listed for vision, garbled text layers included |
 | P2.5 | E5 targeted re-verification of low-confidence fields against the anchored region | §5.1 | MISSING |
 | P2.6 | E6 review routing: flagged lines, side-by-side crop, bulk accept, write-back as `provenance='human'` | §5.1 | MISSING |
 | P2.7 | §5.3 cost guards: `tender.budget_usd`, 80% alert, 100% stop, partial delivery | §5.3 | MISSING |

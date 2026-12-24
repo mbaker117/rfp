@@ -1,6 +1,9 @@
 package com.rfp.service.catalog
 
-import org.slf4j.LoggerFactory
+import com.rfp.service.catalog.feed.FeatureMapping
+import com.rfp.service.catalog.feed.FeatureSorter
+import com.rfp.service.catalog.feed.FeedProduct
+import com.rfp.service.catalog.feed.FeedResult
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.Node
@@ -23,55 +26,11 @@ class BMEcatMapper(
     /** ETIM feature code to local attribute name, built up as a human confirms each one. */
     private val featureLexicon: Map<String, FeatureMapping> = emptyMap(),
 ) {
-    private val log = LoggerFactory.getLogger(javaClass)
-
-    /** What an ETIM feature code means locally, once someone has said so. */
-    data class FeatureMapping(val attribute: String, val datatype: String = "numeric", val canonicalUnit: String? = null)
-
-    data class FeedProduct(
-        val mpn: String,
-        val manufacturerName: String?,
-        val name: String?,
-        val gtin: String?,
-        /** ETIM class code, e.g. `EC000123`, with the system that issued it. */
-        val classSystem: String?,
-        val classCode: String?,
-        val datasheetUrl: String?,
-        /** Mapped attributes, keyed by local name. */
-        val attributes: Map<String, FeedValue>,
-        /** ETIM codes present on this product that the lexicon does not yet cover. */
-        val unmappedFeatures: List<UnmappedFeature>,
-    )
-
-    data class FeedValue(val value: String, val unit: String?)
-
-    data class UnmappedFeature(val code: String, val value: String, val unit: String?)
-
-    data class FeedResult(
-        val supplier: String?,
-        val catalogId: String?,
-        val catalogVersion: String?,
-        val language: String?,
-        val products: List<FeedProduct>,
-        val errors: List<String>,
-    ) {
-        /**
-         * Every ETIM code the feed used that nothing maps, with how often — the staging list §4.2 A3 asks for.
-         * Ordered by frequency, because the code on 4,000 products is worth a human's minute before the one on
-         * three.
-         */
-        val stagingList: List<Pair<String, Int>>
-            get() = products.flatMap { it.unmappedFeatures }
-                .groupingBy { it.code }.eachCount()
-                .entries.sortedByDescending { it.value }
-                .map { it.key to it.value }
-    }
-
     fun map(xml: ByteArray): FeedResult {
         val document = try {
             parse(xml)
         } catch (e: Exception) {
-            return FeedResult(null, null, null, null, emptyList(), listOf("could not parse feed: ${e.message}"))
+            return FeedResult.failed("could not parse feed: ${e.message}")
         }
 
         val header = document.firstElement("HEADER")
@@ -99,6 +58,8 @@ class BMEcatMapper(
             language = catalog?.firstText("LANGUAGE"),
             products = products,
             errors = errors,
+            // T_UPDATE_PRODUCTS and T_UPDATE_PRICES carry only what changed.
+            complete = UPDATES.none { document.firstElement(it) != null },
         )
     }
 
@@ -106,8 +67,7 @@ class BMEcatMapper(
         val details = element.firstElement("PRODUCT_DETAILS")
         val features = element.firstElement("PRODUCT_FEATURES")
 
-        val mapped = linkedMapOf<String, FeedValue>()
-        val unmapped = mutableListOf<UnmappedFeature>()
+        val sorted = FeatureSorter(featureLexicon)
 
         features?.getElementsByTagName("FEATURE")?.asList()?.filterIsInstance<Element>()?.forEach { feature ->
             val code = feature.firstText("FNAME")?.trim() ?: return@forEach
@@ -118,13 +78,7 @@ class BMEcatMapper(
                 .joinToString(", ")
                 .ifEmpty { return@forEach }
             val unit = feature.firstText("FUNIT")?.trim()?.takeIf { it.isNotEmpty() }
-
-            val mapping = featureLexicon[code]
-            if (mapping == null) {
-                unmapped += UnmappedFeature(code, value, unit)
-            } else {
-                mapped[mapping.attribute] = FeedValue(value, unit ?: mapping.canonicalUnit)
-            }
+            sorted.add(code, value, unit)
         }
 
         return FeedProduct(
@@ -138,8 +92,8 @@ class BMEcatMapper(
             classSystem = features?.firstText("REFERENCE_FEATURE_SYSTEM_NAME"),
             classCode = features?.firstText("REFERENCE_FEATURE_GROUP_ID"),
             datasheetUrl = datasheetFrom(element),
-            attributes = mapped,
-            unmappedFeatures = unmapped,
+            attributes = sorted.mapped,
+            unmappedFeatures = sorted.unmapped,
         )
     }
 
@@ -173,6 +127,7 @@ class BMEcatMapper(
     }
 
     private companion object {
+        val UPDATES = listOf("T_UPDATE_PRODUCTS", "T_UPDATE_PRICES")
         val DATASHEET_PURPOSES = setOf("data_sheet", "datasheet", "technical_data_sheet")
     }
 }

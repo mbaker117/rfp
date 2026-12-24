@@ -168,7 +168,14 @@ Re-running match is an upsert keyed on `match_result.line_id` (unique), and `mat
 - **T1 — `BMEcatMapper`.** BMEcat with an ETIM payload, provenance `feed`. Pure code: a feed is already structured and a model could only make it worse. ETIM feature codes are opaque identifiers, so an unknown code goes to the **staging list** (§4.2 A3) ordered by how many products are waiting on it — guessing that `EF009999` means "depth" because its unit is mm would put an invented spec in at the second-highest provenance there is. The XML parser is hardened (no DOCTYPE, no external entities, no XInclude): a supplier's catalog file is untrusted input.
 - **T2 — `DecoderEngine` + `/decoders`.** Per-principal MPN grammars, provenance `decoder`, confidence 1.0. See `decoders/README.md` for why the engine refuses to guess and why `DecoderSuite` lives in `main`: §4.2 A3 says a pack failing its suite cannot deploy, so `DecoderEngine` will not load one, and the ≥30-case rule is checked alongside a coverage rule because the count alone is gameable.
 
-FAB-DIS, Icecat and GUDID mappers are not written. T3/T4/T5 are the existing LLM catalog parse and the (switched-off) crawler.
+The other T1 formats are in `feed/`, on one shared model (`FeedRecords.kt`: `FeedProduct`, `FeedResult`, the staging list, and `FeatureSorter`, which decides what is mapped and what waits for a person). All are pure code.
+- `FabDisMapper` — xlsx, sheets streamed, editions 2.3 and 3.0. ETIM values come with no unit, so the unit comes from the confirmed mapping. Its prices are deliberately not read (§4.1: only T0 states a price), and `STA` is lifecycle, not `sellable`.
+- `IcecatMapper` — live JSON and the older XML. Uses `RawValue` with its own unit, never the presentation text, which is converted and rounded (`86280 g` is shown as `86.3 kg`). Every Icecat XML has a DOCTYPE, so it is allowed but never followed, and one that defines entities is refused.
+- `GudidMapper` — the API's JSON and the multi-gigabyte release files (streamed, and only with a filter). Provenance `cert_registry`. Only a `true` counts as a statement: the files leave "no" and "not stated" equally blank.
+
+Two rules hold for all four mappers. ETIM **value** codes (`EV000205`) are staged like unknown feature codes, never stored as text. `FeedResult.complete` is false for a file that lists only changes (a FAB-DIS patch, a BMEcat update, a single Icecat product), and such a file must never make absent products look discontinued. **No mapper is connected to an upload yet**: §4.1 attaches T1 to SKUs a T0 file defines, and no T0 file has been loaded.
+
+T3/T4/T5 are the existing LLM catalog parse and the (switched-off) crawler.
 
 **A4 normalise and A6 validate** (`ValueNormalizer`, `CatalogValidator`) are the stages where a model's output stops being prose and becomes data, so no model runs in either (§8.1's code-only row).
 

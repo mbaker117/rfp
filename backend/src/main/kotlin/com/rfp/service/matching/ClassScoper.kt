@@ -1,0 +1,69 @@
+package com.rfp.service.matching
+
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.rfp.domain.TenderLine
+import com.rfp.repository.ProductClassRepository
+import com.rfp.service.LlmService
+import com.rfp.service.catalog.ClassMatcher
+import org.slf4j.LoggerFactory
+import org.springframework.stereotype.Service
+import java.util.UUID
+
+/** The classes to search, and whether anybody vouches for them. An uncertain line is never called matched (§6.1). */
+data class ClassScope(val classIds: List<Long>, val certain: Boolean)
+
+/**
+ * M0 of §6.1: which kind of product a line asks for, when reading the tender did not settle it.
+ *
+ * A name a person confirmed decides at once. Otherwise a model chooses from a short list and may choose none; it can
+ * never name a class of its own. The list comes from the catalog: the classes of the products whose words fit the
+ * line best, and the nearest class centroids when an embedding server is configured.
+ */
+@Service
+open class ClassScoper(
+    private val classRepo: ProductClassRepository,
+    private val classMatcher: ClassMatcher,
+    private val retriever: ProductRetriever,
+    private val llm: LlmService,
+) {
+    private val log = LoggerFactory.getLogger(javaClass)
+    private val mapper = ObjectMapper()
+
+    open fun scope(tenantId: UUID, supplierIds: List<Long>, line: TenderLine, text: String, attributeNames: Collection<String>): ClassScope {
+        val read = line.productClass?.id
+        if (read != null && trusted(line)) return ClassScope(listOf(read), certain = true)
+        classMatcher.confirmedClass(text)?.let { return ClassScope(listOf(it), certain = true) }
+
+        val hits = retriever.search(tenantId, supplierIds, text)
+        val byWords = classRepo.classesOf(hits).associate { (it[0] as Number).toLong() to (it[1] as Number).toLong() }.let { classOf -> hits.mapNotNull(classOf::get).distinct() }
+        val ranked = ProductRetriever.fuse(listOf(byWords, classMatcher.nearest(text))).entries.sortedWith(compareByDescending<Map.Entry<Long, Double>> { it.value }.thenBy { it.key }).map { it.key }
+        val shortlist = (listOfNotNull(read) + ranked).distinct().take(SHORTLIST)
+        if (shortlist.isEmpty()) return ClassScope(emptyList(), certain = false)
+
+        val names = classRepo.findAllById(shortlist).associate { it.id to it.name }
+        val offered = shortlist.filter { it in names }
+        val chosen = try {
+            llm.selectClass(text, attributeNames.toList(), offered.map(names::getValue))?.let(offered::getOrNull)
+        } catch (e: Exception) {
+            log.warn("No model could choose a class for line {}: {}", line.lineNo, e.message)
+            null
+        }
+        return when {
+            // Two readings that differ are both searched: the wrong one costs a few products to compare.
+            chosen != null -> ClassScope(listOfNotNull(chosen, read).distinct(), certain = true)
+            else -> ClassScope(listOfNotNull(read), certain = false)
+        }
+    }
+
+    /** A person set it, the reading was confident, or the line is from before confidence was recorded. */
+    private fun trusted(line: TenderLine): Boolean {
+        if (line.reviewedAt != null) return true
+        val confidence = line.extracted?.let(mapper::readTree)?.path("class_guess")?.path("confidence")?.takeIf { it.isNumber }?.asDouble() ?: return true
+        return confidence >= CERTAIN
+    }
+
+    private companion object {
+        const val SHORTLIST = 10
+        const val CERTAIN = 0.7
+    }
+}

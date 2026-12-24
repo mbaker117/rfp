@@ -86,6 +86,23 @@ open class ClassMatcher(
         return Match(chosen, resolution.confidence, resolution.method)
     }
 
+    /**
+     * The class a person's alias in [text] names, when all such aliases agree. A machine's aliases are not used: each
+     * was learned from one supplier's file and holds for that supplier's catalog only.
+     */
+    open fun confirmedClass(text: String): Long? {
+        val line = " ${ClassResolver.normalize(text)} "
+        return aliasRepo.findAll().filter { it.source == ClassAlias.Source.HUMAN && " ${it.alias} " in line }.map { it.classId }.distinct().singleOrNull()
+    }
+
+    /** The classes nearest in meaning to [text], best first; empty without an embedding server. */
+    open fun nearest(text: String): List<Long> = if (!embeddings.configured) emptyList() else try {
+        rank(classRepo.findAll(), text, emptyList()).take(NEAREST).map { it.classId }
+    } catch (e: Exception) {
+        log.warn("A tender line could not be compared with the classes: {}", e.message)
+        emptyList()
+    }
+
     private fun describe(name: String, samples: List<String>) =
         if (samples.isEmpty()) name else "$name, e.g. ${samples.take(QUERY_SAMPLES).joinToString("; ")}"
 
@@ -146,5 +163,6 @@ open class ClassMatcher(
         /** Product names averaged into a centroid beside the class's own name. */
         const val CENTROID_SAMPLES = 4
         const val QUERY_SAMPLES = 3
+        const val NEAREST = 10
     }
 }

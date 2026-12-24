@@ -30,7 +30,10 @@ data class MatchResult(
     val reason: String? = null,
     /** Requirements that were set aside to find this product. */
     @Column(columnDefinition = "text[]")
-    val relaxations: Array<String> = emptyArray()
+    val relaxations: Array<String> = emptyArray(),
+    /** The model's sentence on why this product; for display only. */
+    val explanation: String? = null,
+    val rerankFailed: Boolean = false
 ) {
     override fun equals(other: Any?) = other is MatchResult && id == other.id && (id != 0L || this === other)
     override fun hashCode() = id.hashCode()

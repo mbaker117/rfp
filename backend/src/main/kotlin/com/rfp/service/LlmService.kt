@@ -672,6 +672,9 @@ class LlmService(
 
     fun verificationModels(): String = router.modelsFor("verify_tender_fields", llmClient)
 
+    /** An order among products that were found and checked (§6.4). The prompt is [com.rfp.service.matching.Reranker]'s. */
+    fun rerankProducts(system: String, user: String): LlmResponse = route("rerank_products", llmClient, system, user)
+
     /** A scanned tender page, typed out. The prompt is [com.rfp.service.tender.PageTranscriber]'s. */
     fun transcribeTenderPage(system: String, user: String, image: LlmImage): LlmResponse =
         route("transcribe_tender_page", llmClient, system, user, image)

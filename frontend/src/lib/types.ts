@@ -39,6 +39,8 @@ export interface MatchResultItem {
   /** Why there is no product, or why the one shown needs a person. */
   reason?: string | null;
   relaxations?: string[];
+  /** Why this product was put first, in the model's words. */
+  explanation?: string | null;
   description: string;
   qty: number | null;
   matchType: 'exact' | 'spec' | null;

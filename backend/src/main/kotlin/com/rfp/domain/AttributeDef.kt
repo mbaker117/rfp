@@ -23,7 +23,16 @@ data class AttributeDef(
     val allowedValues: Array<String> = emptyArray(),
     /** JSON object of value translations, e.g. {"Single":"1"}; applied by AttributeSchemaService.canonicalize. */
     @JdbcTypeCode(SqlTypes.JSON)
-    val valueAliases: String = "{}"
+    val valueAliases: String = "{}",
+    /**
+     * Bounds a real value of this attribute falls within (V17, spec section 4.2 A6). A value outside them is a
+     * decimal-point error rather than a product. Null means no bound is known, which is honest - a made-up bound
+     * would reject real products.
+     */
+    val plausibleMin: java.math.BigDecimal? = null,
+    val plausibleMax: java.math.BigDecimal? = null,
+    /** Required for a complete record of this class; A6 checks completeness and section 4.4 gates on it. */
+    val required: Boolean = false
 ) {
     override fun equals(other: Any?) = other is AttributeDef && id == other.id
     override fun hashCode() = id.hashCode()

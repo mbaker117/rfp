@@ -81,7 +81,7 @@ Browser → Next.js (3000) → Spring Boot (8080) → PostgreSQL (5432)
 
 **B. Tender processing → report + proposals**
 
-`POST /rfp/upload` → `TenderExtractionService.extract` (`@Async`) → `LlmService.parseTenderLines` → `tender_line` rows → *automatically chains* into `MatchingEngineService.matchAsync` → `match_result` rows. `POST /rfp/{id}/proposals` then runs `ProposalService.generateProposals` (`@Async`), producing three variants: `PERFECT`, `BEST_ACCEPTANCE`, `CHEAPEST`.
+`POST /rfp/upload` → `TenderExtractionService.extract` (`@Async`) → `DocumentParsingService` (Word: paragraphs **and tables**, in document order, a row per tab-separated line — a BOQ lives in a table) → `CatalogChunker` splits the text into `rfp.tender.chunk-chars` windows → `LlmService.parseTenderLines` per window, line numbers continuing across them (the document is never truncated: a dropped line is a line missing from the proposal) → `tender_line` rows → *automatically chains* into `MatchingEngineService.matchAsync` → `match_result` rows. `POST /rfp/{id}/proposals` then runs `ProposalService.generateProposals` (`@Async`), producing three variants: `PERFECT`, `BEST_ACCEPTANCE`, `CHEAPEST`.
 
 Tender `status` walks `uploading → extracting → matching → done` (or `failed`; `pending_match` is used to re-run a finished tender). **There is no `/jobs` endpoint** — the frontend polls `GET /rfp/{id}/report` every 3 s (`JobStatusPoller.tsx`) and reads `status`.
 

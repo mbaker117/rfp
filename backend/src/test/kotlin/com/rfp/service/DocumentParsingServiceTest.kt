@@ -44,6 +44,25 @@ class DocumentParsingServiceTest {
     }
 
     @Test
+    fun `extractText from DOCX keeps table rows, which is where a BOQ lives`() {
+        val doc = XWPFDocument()
+        doc.createParagraph().createRun().setText("Section 2 - Electrical")
+        val table = doc.createTable(2, 3)
+        listOf("Item", "Description", "Qty").forEachIndexed { i, h -> table.getRow(0).getCell(i).text = h }
+        listOf("1", "Motor 5 HP 1800 RPM", "12").forEachIndexed { i, v -> table.getRow(1).getCell(i).text = v }
+        doc.createParagraph().createRun().setText("End of section")
+        val out = ByteArrayOutputStream(); doc.write(out); doc.close()
+
+        val text = service.extractText(out.toByteArray(), "docx")
+
+        assertTrue(text.contains("Motor 5 HP 1800 RPM"), "table row was dropped: $text")
+        assertTrue(text.contains("1\tMotor 5 HP 1800 RPM\t12"), "cells should be tab separated: $text")
+        // Document order: the heading, then the table, then the closing paragraph.
+        assertTrue(text.indexOf("Section 2") < text.indexOf("Motor 5 HP"))
+        assertTrue(text.indexOf("Motor 5 HP") < text.indexOf("End of section"))
+    }
+
+    @Test
     fun `extractText from XLSX returns cell values`() {
         val wb = XSSFWorkbook()
         val sheet = wb.createSheet()

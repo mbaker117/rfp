@@ -3,6 +3,8 @@ package com.rfp.service
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.rfp.domain.*
 import com.rfp.repository.*
+import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.scheduling.annotation.Async
 import org.springframework.stereotype.Service
 
@@ -18,9 +20,12 @@ open class TenderExtractionService(
     private val unitService: UnitNormalizationService,
     private val docParser: DocumentParsingService,
     private val matchingService: MatchingEngineService,
-    private val schemaService: AttributeSchemaService? = null
+    private val schemaService: AttributeSchemaService? = null,
+    /** Characters of tender text per extraction call; pages are kept whole, as in catalog ingest. */
+    @Value("\${rfp.tender.chunk-chars:12000}") private val chunkChars: Int = 12_000
 ) {
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
+    private val log = LoggerFactory.getLogger(javaClass)
 
     @Async("taskExecutor")
     open fun extract(tenderId: Long, bytes: ByteArray, fileType: String, supplierIds: List<Long>) {
@@ -46,6 +51,12 @@ open class TenderExtractionService(
         }
     }
 
+    /**
+     * Reads the whole document, a window at a time. A tender is the one input where losing a line is the worst
+     * possible failure — the line is simply absent from the proposal — so the text is split the way catalog
+     * pages are (whole pages, packed to [chunkChars]) and every window is extracted. A window that fails fails
+     * the extraction: a loud failure beats a quietly short tender.
+     */
     fun runExtraction(tender: Tender, rawText: String) {
         val allClasses = productClassRepo.findAll()
         val knownClasses = allClasses.map { pc ->
@@ -54,7 +65,9 @@ open class TenderExtractionService(
             })
         }
 
-        val lines = llmService.parseTenderLines(rawText, knownClasses)
+        val windows = CatalogChunker.chunk(rawText, chunkChars)
+        if (windows.size > 1) log.info("Tender {} spans {} window(s) of up to {} characters", tender.id, windows.size, chunkChars)
+        val lines = windows.flatMap { window -> llmService.parseTenderLines(window, knownClasses) }
         lines.forEachIndexed { idx, line ->
             val productClass = productClassRepo.findByNameIgnoreCase(line.className)
             val defs = productClass?.let { attrDefRepo.findByProductClassId(it.id) } ?: emptyList()

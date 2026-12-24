@@ -45,6 +45,9 @@ open class CatalogReviewService(
         }
     }
 
+    /** One item by id, whatever its resolution — the crop endpoint needs it after a colleague resolved it. */
+    open fun find(diffId: Long): CatalogDiff? = diffRepo.findById(diffId).orElse(null)
+
     /** Pending counts per kind — §4.2 A7's review-rate measurement, and the queue's own health check. */
     open fun summary(): Map<CatalogDiff.Change, Long> =
         diffRepo.countByChange(CatalogDiff.Resolution.PENDING).associate { row ->

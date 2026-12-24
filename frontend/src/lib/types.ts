@@ -227,3 +227,34 @@ export interface TenderSummary {
   proposalCount: number;
   supplierIds: number[];
 }
+
+/**
+ * One item in the §4.2 A7 catalog review queue.
+ *
+ * `oldProvenance` and `newProvenance` are shown to the reviewer because they are the whole argument: a feed
+ * disagreeing with a model parse is routine, and a model disagreeing with a human is not.
+ */
+export interface ReviewItem {
+  id: number;
+  change: 'NEW' | 'FIELD_CHANGED' | 'DISAPPEARED' | 'CONFLICT_WITH_VERIFIED';
+  productId: number | null;
+  productName: string | null;
+  mpn: string | null;
+  field: string | null;
+  oldValue: string | null;
+  newValue: string | null;
+  oldProvenance: string | null;
+  newProvenance: string | null;
+  /** False when no source crop can be rendered; the panel says so rather than showing a blank box. */
+  hasCrop: boolean;
+  createdAt: string;
+}
+
+export interface ReviewQueue {
+  items: ReviewItem[];
+  page: number;
+  totalPages: number;
+  totalPending: number;
+  /** Pending counts per kind, so the queue's own health is visible above the rows. */
+  byKind: Record<string, number>;
+}

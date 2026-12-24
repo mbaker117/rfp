@@ -7,6 +7,9 @@ import java.time.Instant
 data class CatalogIngest(
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     val id: Long = 0,
+    /** Spec section 3: every tenant-scoped row carries its tenant; Hibernate filters reads and populates writes. */
+    @org.hibernate.annotations.TenantId
+    val tenantId: java.util.UUID = com.rfp.tenancy.TenantContext.DEFAULT,
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "supplier_id")
     val supplier: Supplier,

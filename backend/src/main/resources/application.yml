@@ -9,6 +9,10 @@ spring:
     properties:
       hibernate:
         dialect: org.hibernate.dialect.PostgreSQLDialect
+        # Tenancy (spec section 3). Named as a class so Hibernate instantiates it: supplying the resolver as a
+        # Spring bean works for the application and fails for every @DataJpaTest slice, and a SessionFactory with
+        # @TenantId entities and no resolver refuses to open a session at all.
+        tenant_identifier_resolver: com.rfp.tenancy.TenantContextResolver
   flyway:
     enabled: true
     locations: classpath:db/migration
@@ -94,3 +98,8 @@ rfp:
     throttle-ms: 2000
     refresh-days: 7
     adaptive-enabled: true    # which crawler, when rfp.crawler.enabled is true; false = the legacy inline Playwright scrape
+  tenancy:
+    # Strict makes a Hibernate session with no tenant an error instead of a fallback to the default tenant.
+    # Off while this deployment has one tenant (the fallback is then a no-op); it MUST be on before a second
+    # tenant is onboarded, where the same fallback is a cross-tenant leak. See docs/specta-build-plan.md.
+    strict: ${RFP_TENANCY_STRICT:false}

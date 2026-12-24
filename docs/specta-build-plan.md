@@ -79,7 +79,7 @@ Exit: §4.4 acceptance criteria met on the pilot principal (≥95% classified, �
 
 | # | Deliverable | Spec | Status |
 |---|---|---|---|
-| P1.1 | `product_attribute` with per-value provenance, `source_anchor`, `value_canonical`, `confidence`, precedence merge | §3, rule 4 | MISSING — attributes are an untyped JSONB blob |
+| P1.1 | `product_attribute` with per-value provenance, `source_anchor`, `value_canonical`, `confidence`, precedence merge | §3, rule 4 | **DONE** — V16 tenancy (`@TenantId` on every scoped entity), V17 `product_attribute` with DB-enforced invariants, `AttributeMerge` precedence. RLS deferred, see Product decisions |
 | P1.2 | Source tiers T0 (distributor file defines the SKU universe), T1/T2 (BMEcat/FAB-DIS/Icecat), decoder packs with ≥30-case suites | §4.1 | MISSING — products originate from LLM parses and the crawler |
 | P1.3 | A2 triage (text coverage, table density, language, rotation → route) | §4.2 | MISSING |
 | P1.4 | A3 T3 parse with cell anchors and header schema induction | §4.2 | MISSING — PDFBox text strip only |
@@ -202,8 +202,66 @@ This closes D3 and D5 in behaviour: no crawl runs, so nothing writes a price fro
 a doctrine violation on paper (§11), and the rows the earlier trial crawl wrote are still in the database —
 whether to delete the subsystem and purge crawler-sourced products is a further product decision, not taken.
 
+### Tenancy: ORM-enforced now, row-level security deferred (decided 2026-12-24)
+
+`tenant_id` is on every tenant-scoped table (V16) and scoping is enforced by Hibernate's `@TenantId`, which both
+filters reads and populates writes — so a repository method that forgets a `WHERE` clause cannot leak.
+
+Postgres **row-level security is deliberately not enabled**, and that is a real gap rather than an oversight. RLS
+would add enforcement beneath the ORM that survives a raw query — including a raw `JdbcTemplate` call, which
+`@TenantId` cannot see.
+
+The reason it is deferred is narrower than "it cannot be tested". Five `@DataJpaTest` classes do run against the
+real local Postgres (`@AutoConfigureTestDatabase(replace = NONE)`), and they applied V16 and V17 and caught the
+tenancy wiring fault described below, so migrations and ORM scoping *are* verified. What those tests cannot
+verify is RLS specifically: they connect as `rfp`, which owns the tables, and an owner bypasses row-level
+security unless the table is set to `FORCE ROW LEVEL SECURITY`. Turning that on changes behaviour for Flyway and
+for every connection in the application at once, with "every query silently returns nothing" as the failure mode,
+and the CI job that would boot the application against a clean database is blocked on the account's billing lock.
+It belongs in a change that can be run against a live database and watched, with a dedicated non-owner
+application role.
+
+
+**The wiring fault worth remembering.** The resolver is named as a *class* in `application.yml`
+(`hibernate.tenant_identifier_resolver: com.rfp.tenancy.TenantContextResolver`) so that Hibernate instantiates it
+itself. Supplying it as a Spring bean — tried as both `@Configuration` and `@AutoConfiguration` — works for the
+application and fails for every `@DataJpaTest` slice, because a slice loads only its own curated configurations.
+A `SessionFactory` built from `@TenantId` entities with no resolver does not degrade gracefully; it refuses to
+open a session at all, and all 39 database-backed tests failed with *"configured for multi-tenancy, but no tenant
+identifier specified"*. `rfp.tenancy.strict` therefore lives on `TenantContext` and is applied at startup by
+`TenancyStrictMode`, since Hibernate cannot be handed an injected flag.
+
+Three consequences, recorded so they are not rediscovered:
+
+- **`rfp.tenancy.strict` is off.** A Hibernate session opened with no tenant in context falls back to the default
+  tenant and logs a warning. With one tenant that fallback is a no-op; with two it is a leak. **It must be
+  switched on before a second tenant is onboarded**, and each warning in the log names a path still to be scoped.
+- **Usernames are globally unique, not per tenant.** Login happens before any tenant is known — the credential is
+  what identifies the tenant — so `app_user` is the one tenant-scoped entity without a `@TenantId` discriminator,
+  and `AuthController` looks the user up globally. This is the reversible direction: narrowing a unique
+  constraint later is a migration, widening one is a data merge.
+- **Tokens issued before tenancy are invalid.** They carry no `tenant` claim, and treating a claimless token as
+  the default tenant would grant access to a tenant the token never named. Holders log in again, as they already
+  must after a role change.
+
+### T0 origin and `sellable` (decided 2026-12-24)
+
+§4.1 requires every golden-catalog product to originate from a T0 distributor row. The database holds ~19,127
+products from the Grainger PDF (T3) and none from a T0 file, so enforcing that today would shelve the whole
+catalog.
+
+Decision: **`sellable = null` stays matchable, and every proposal line sourced from such a product carries a
+visible "supplier has not confirmed this SKU is sellable" note.** `sellable = false` is excluded. The flag makes
+the gap undeniable instead of invisible, and the choice reverses to strict §4.1 the moment a real price list is
+loaded.
+
+`sellable` itself may only ever be written by a T0 source: `AttributeMerge.mergeSellable` refuses it from
+`decoder`, `llm_parse` and `scrape`, and null stays null rather than becoming false — "we cannot confirm" is not
+"we do not sell it", and collapsing the two silently drops the product from every match.
+
 ## Tenancy
 
-`tenant_id` and row-level security are absent everywhere (§3 requires them on every table, and cross-tenant
-learning is contractually excluded). Retrofitting tenancy after the data model grows is far more expensive than
-doing it with P1.1 — so it belongs in P1, before `product_attribute` ships, not in a later phase.
+Done with P1.1 (V16), ahead of `product_attribute`, because retrofitting a tenant discriminator after the
+attribute layer ships means rewriting far more rows and far more queries — and every query written in between
+would be written without it. See *Tenancy: ORM-enforced now, row-level security deferred* above for what was and
+was not done.

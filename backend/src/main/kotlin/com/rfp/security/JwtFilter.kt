@@ -1,5 +1,6 @@
 package com.rfp.security
 
+import com.rfp.tenancy.TenantContext
 import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
@@ -17,16 +18,26 @@ class JwtFilter(private val jwtUtil: JwtUtil) : OncePerRequestFilter() {
         chain: FilterChain
     ) {
         val header = request.getHeader("Authorization")
-        if (header != null && header.startsWith("Bearer ")) {
-            val claim = jwtUtil.validateToken(header.removePrefix("Bearer "))
-            if (claim != null) {
-                val (userId, role) = claim
-                val auth = UsernamePasswordAuthenticationToken(
-                    userId, null, listOf(SimpleGrantedAuthority("ROLE_$role"))
-                )
-                SecurityContextHolder.getContext().authentication = auth
-            }
+        val claims = header?.takeIf { it.startsWith("Bearer ") }
+            ?.let { jwtUtil.validateToken(it.removePrefix("Bearer ")) }
+
+        if (claims == null) {
+            chain.doFilter(request, response)
+            return
         }
-        chain.doFilter(request, response)
+
+        SecurityContextHolder.getContext().authentication = UsernamePasswordAuthenticationToken(
+            claims.userId, null, listOf(SimpleGrantedAuthority("ROLE_${claims.role}"))
+        )
+        // The tenant comes from the signed token, never from a header or a parameter: anything the client can
+        // set is something the client can change to someone else's tenant.
+        //
+        // Cleared in a finally, not at the end of the chain: this thread goes back to a pool, and a tenant left
+        // behind would be inherited by the next request to use it.
+        try {
+            TenantContext.with(claims.tenantId) { chain.doFilter(request, response) }
+        } finally {
+            TenantContext.clear()
+        }
     }
 }

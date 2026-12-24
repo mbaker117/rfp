@@ -14,6 +14,9 @@ enum class CrawlRunStatus {
 data class CrawlRun(
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     val id: Long = 0,
+    /** Spec section 3: every tenant-scoped row carries its tenant; Hibernate filters reads and populates writes. */
+    @org.hibernate.annotations.TenantId
+    val tenantId: java.util.UUID = com.rfp.tenancy.TenantContext.DEFAULT,
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "supplier_id", nullable = false)
     val supplier: Supplier,

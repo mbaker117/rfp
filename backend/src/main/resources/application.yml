@@ -83,6 +83,10 @@ rfp:
     # Text per tender extraction call. The whole document is read window by window — never truncated, because a
     # dropped tender line is a line missing from the proposal with nothing to show it was ever there.
     chunk-chars: ${RFP_TENDER_CHUNK_CHARS:12000}
+    # Rows per call. An answer is longer than the rows it describes, so this is what keeps it under max-tokens.
+    window-rows: ${RFP_TENDER_WINDOW_ROWS:40}
+    # A value the model is less sure of than this sends its line to review.
+    confidence-floor: ${RFP_TENDER_CONFIDENCE_FLOOR:0.7}
   catalog:
     chunk-chars: 12000   # text per LLM extraction call; small enough that one response holds every product in it
     max-chunks: 150      # cost cap per upload (~450-600 PDF pages); the rest of a larger document is skipped and logged

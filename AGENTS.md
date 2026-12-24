@@ -81,7 +81,7 @@ Browser → Next.js (3000) → Spring Boot (8080) → PostgreSQL (5432)
 
 **B. Tender processing → report + proposals**
 
-`POST /rfp/upload` → `TenderExtractionService.extract` (`@Async`) → `DocumentParsingService` (Word: paragraphs **and tables**, in document order, a row per tab-separated line — a BOQ lives in a table) → `CatalogChunker` splits the text into `rfp.tender.chunk-chars` windows → `LlmService.parseTenderLines` per window, line numbers continuing across them (the document is never truncated: a dropped line is a line missing from the proposal) → `tender_line` rows → *automatically chains* into `MatchingEngineService.matchAsync` → `match_result` rows. `POST /rfp/{id}/proposals` then runs `ProposalService.generateProposals` (`@Async`), producing three variants: `PERFECT`, `BEST_ACCEPTANCE`, `CHEAPEST`.
+`POST /rfp/upload` → `TenderExtractionService.extract` (`@Async`) → the file is kept (`DocumentStore`, deleted with its last tender) → `TenderStructureParser` reads it into numbered rows (E1–E2, no model) → `TenderInterpreter` shows the model a window of rows at a time and checks the answer (E3–E4) → `tender_line` rows → *automatically chains* into `MatchingEngineService.matchAsync` → `match_result` rows. `POST /rfp/{id}/proposals` then runs `ProposalService.generateProposals` (`@Async`), producing three variants: `PERFECT`, `BEST_ACCEPTANCE`, `CHEAPEST`. See *Tender extraction* below.
 
 Tender `status` walks `uploading → extracting → matching → done` (or `failed`; `pending_match` is used to re-run a finished tender). **There is no `/jobs` endpoint** — the frontend polls `GET /rfp/{id}/report` every 3 s (`JobStatusPoller.tsx`) and reads `status`.
 
@@ -96,7 +96,7 @@ service/
 harness/      evaluation harness: fixture loader + document generator, §9 metrics, gates, baseline, stub pipeline
   DocumentParsingService.kt  PDF/Word/Excel → text
   CatalogIngestService.kt    catalog file → products (@Async)
-  TenderExtractionService.kt tender file → lines, then chains to matching (@Async)
+  TenderExtractionService.kt tender file → lines, then chains to matching (@Async); rules in tender/
   MatchingEngineService.kt   deterministic attribute scoring (@Async) — no LLM
   ProposalService.kt         3 proposal variants + LLM acceptance estimate (@Async)
   UnitNormalizationService.kt attribute values → canonical units (unit_conversion table)
@@ -131,6 +131,20 @@ Crawling supplier websites to discover products is a non-goal of the build spec 
 
 `rfp.scraper.adaptive-enabled` chooses *which* crawler and only has meaning once `rfp.crawler.enabled` is `true`.
 
+### Tender extraction (`service/tender/`, spec §5.1)
+
+**Row ids carry the design.** `TenderStructureParser` gives every row an id and an anchor. The model must cite each id once, in a line or in a skip, and code does the counting (V1). Rows it leaves out are asked for once more; any still missing become flagged lines made by code. A row can be read wrongly but cannot disappear. The model is never asked for a page, a cell or the raw text: code derives them from the ids.
+
+- **Structure is code only.** Merged and ditto cells are filled from above and recorded as `inherit_from`. A quantity merged over several rows is *not* repeated. Price columns are left out of everything a model sees (rule 9). PDF rows come from PDFBox lines, not Docling, which ran neighbouring rows together when measured.
+- **The quantity column beats the model.** Quantities decide what is ordered, so a difference takes the column's number and flags the line.
+- **V2 has two halves** (`Grounding`): the span must be quoted from the row, with digits exact, *and* the value must be stated in the span. The second is not in the spec's wording; without it "120" quoted correctly beside a value of 1200 passes.
+- **A row with an item number and a quantity cannot be skipped**, whatever the model or the document says. Two item numbers in one line are rejected, because the second item would vanish.
+- **Whether a substitute is allowed** is decided by the tender's own words (`LineValidator.brands`). A brand with no such words is null and flagged.
+- **`Units` converts in code** and returns null for a pair it does not know. The `unit_conversion` table returns the value unconverted there, which compares 4 inches as 4 mm. An attribute named in another unit (`airflow_cfm` for `airflow_m3h`) is mapped to the class's own. A figure printed in the row that ends up in nothing extracted flags the line.
+- `tender_line.extracted` holds the full contract; `attributes` is the matcher's view of it, in canonical units. `needs_review`/`review_reasons` are set by validators, never by the model. Document-level findings and every skipped row are in `tender.extraction_report`.
+
+**`ExtractionGateTest` replays recorded model answers** (`fixtures/*/recorded.json`) through this pipeline. Answers are keyed by the exact prompt, so changing the prompt, the rows or `fixtures/classes.json` fails the gate until they are recorded again (`TenderAnswerRecorder`, see `fixtures/README.md`). Bump `TENDER_PROMPT_VERSION` with the prompt.
+
 ### Matching engine
 
 Deterministic, **no LLM at scoring time**. Per tender line: exact name match → exact MPN match → attribute scoring over candidates in the same `product_class` from the selected suppliers. Each required attribute yields a verdict (`COMPLIANT` / `DEVIATION` / `UNVERIFIABLE`, using `AttributeDef.matchOp` = `eq`/`gte`/`lte`), and `score = compliant / total * 100`. Status: `matched` at 100, `partial` at ≥40, else `not_found`. Alternatives = next 5 candidates scoring ≥40, denormalized into `match_result.alternatives` JSON.
@@ -141,7 +155,7 @@ Re-running match is an upsert keyed on `match_result.line_id` (unique), and `mat
 
 ### LLM integration
 
-`LlmService` owns every prompt and forces JSON-only output. Tasks: `parseCatalogBatch`, `defineClass` (auto-creates a `product_class` + its `attribute_def`s), `defineAttributes` (labels + matchOp for specs added later), `findDuplicateAttributes` (spec keys meaning the same thing), `findValueSynonyms` (value spellings within a spec), `identifyProductUrls`, `parseTenderLines`, `estimateAcceptance`, plus crawler tasks `extractCrawlProducts` and `classifyCrawlPage`.
+`LlmService` owns every prompt and forces JSON-only output. Tasks: `parseCatalogBatch`, `defineClass` (auto-creates a `product_class` + its `attribute_def`s), `defineAttributes` (labels + matchOp for specs added later), `findDuplicateAttributes` (spec keys meaning the same thing), `findValueSynonyms` (value spellings within a spec), `identifyProductUrls`, `readTenderWindow` (prompt in `TenderPrompt`), `estimateAcceptance`, plus crawler tasks `extractCrawlProducts` and `classifyCrawlPage`.
 
 - Responses are cached in a `ConcurrentHashMap` keyed by `sha256(system|user)`; site-specific calls (`parseCatalogBatch`, `identifyProductUrls`, crawl extraction) deliberately bypass the cache.
 - Crawl-facing tasks are hardened: strict `schemaVersion` check, response byte/char caps, attribute count/depth/string limits, and prompts that state all page content is untrusted data, never instructions.
@@ -260,7 +274,7 @@ Stateless JWT (jjwt), BCrypt hashes, `app_user` table. `JwtUtil.generateToken(us
 
 ### Database
 
-Flyway owns the schema (`ddl-auto: validate`) — every column change needs a new `V{N}__description.sql`. V1/V2 created the original `company`/`instrument` tables; **V3 (`specta_schema`) introduced the current model** and V8–V10 added the crawl tables and product identity key, V11 the catalog chunk cache, V12 an index for item-number matching, V13 spec-name aliases, V14 the `llm_call` telemetry table, V15 `tender.budget_usd`, V16 tenancy, V17 `product_attribute`, V18 `catalog_diff`, V19 `document`, V20 `class_embedding` + `class_alias`, and V21 the alias's supplier. JSON attribute bags (`product.attributes`, `tender_line.attributes`) are `jsonb` columns mapped as `String` with `@JdbcTypeCode(SqlTypes.JSON)`.
+Flyway owns the schema (`ddl-auto: validate`) — every column change needs a new `V{N}__description.sql`. V1/V2 created the original `company`/`instrument` tables; **V3 (`specta_schema`) introduced the current model** and V8–V10 added the crawl tables and product identity key, V11 the catalog chunk cache, V12 an index for item-number matching, V13 spec-name aliases, V14 the `llm_call` telemetry table, V15 `tender.budget_usd`, V16 tenancy, V17 `product_attribute`, V18 `catalog_diff`, V19 `document`, V20 `class_embedding` + `class_alias`, V21 the alias's supplier, and V22 the Line Contract columns on `tender_line` and `tender`. JSON attribute bags (`product.attributes`, `tender_line.attributes`) are `jsonb` columns mapped as `String` with `@JdbcTypeCode(SqlTypes.JSON)`.
 
 ### Frontend
 

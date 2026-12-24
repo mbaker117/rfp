@@ -129,6 +129,9 @@ data class HarnessReport(
     val falseConfidentPct: Double
         get() = weighted(scored.sumOf { it.unflaggedWrongLines }, scored.sumOf { it.answeredLines })
 
+    val reviewRatePct: Double
+        get() = weighted(scored.sumOf { it.flaggedLines }, scored.sumOf { it.foundLines + it.spuriousLines.size })
+
     val totalCostUsd: BigDecimal
         get() = scored.mapNotNull { it.costUsd }.fold(BigDecimal.ZERO, BigDecimal::add)
 
@@ -164,11 +167,11 @@ data class HarnessReport(
         appendLine("Harness: $pipeline   ($runAt)")
         appendLine()
         appendLine(
-            "%-24s %9s %9s %9s %7s %7s %9s".format(
-                "fixture", "coverage", "fields", "false-cf", "missed", "spuriou", "ms"
+            "%-24s %9s %9s %9s %9s %7s %7s %9s".format(
+                "fixture", "coverage", "fields", "false-cf", "review", "missed", "spuriou", "ms"
             )
         )
-        appendLine("-".repeat(82))
+        appendLine("-".repeat(92))
         scores.forEach { s ->
             if (s.unsupported) {
                 appendLine("%-24s %9s   %s".format(s.slug, "SKIP", s.error))
@@ -176,17 +179,17 @@ data class HarnessReport(
                 appendLine("%-24s %9s   %s".format(s.slug, "ERROR", s.error))
             } else {
                 appendLine(
-                    "%-24s %8.2f%% %8.2f%% %8.2f%% %7d %7d %9d".format(
-                        s.slug, s.lineCoveragePct, s.fieldAccuracyPct, s.falseConfidentPct,
+                    "%-24s %8.2f%% %8.2f%% %8.2f%% %8.2f%% %7d %7d %9d".format(
+                        s.slug, s.lineCoveragePct, s.fieldAccuracyPct, s.falseConfidentPct, s.reviewRatePct,
                         s.missedLines.size, s.spuriousLines.size, s.wallClockMs
                     )
                 )
             }
         }
-        appendLine("-".repeat(82))
+        appendLine("-".repeat(92))
         appendLine(
-            "%-24s %8.2f%% %8.2f%% %8.2f%% %7d %7d %9d".format(
-                "TOTAL (%d scored)".format(scored.size), lineCoveragePct, fieldAccuracyPct, falseConfidentPct,
+            "%-24s %8.2f%% %8.2f%% %8.2f%% %8.2f%% %7d %7d %9d".format(
+                "TOTAL (%d scored)".format(scored.size), lineCoveragePct, fieldAccuracyPct, falseConfidentPct, reviewRatePct,
                 scored.sumOf { it.missedLines.size }, scored.sumOf { it.spuriousLines.size }, wallClockMs
             )
         )

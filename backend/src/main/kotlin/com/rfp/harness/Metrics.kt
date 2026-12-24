@@ -54,7 +54,13 @@ object Metrics {
         }
 
         // §9: extracted OR explicitly skipped. Both halves count toward coverage.
-        val accountedFor = found.size + expectedSkips.intersect(reportedSkips).size
+        // A row label is matched by its text, and each skipped row is credited once: two stamps need two skips.
+        val unclaimed = output.skippedRows.toMutableList()
+        val skipsFound = fixture.expectedSkips.count { label ->
+            normalizeLineNo(label.lineNo) in reportedSkips ||
+                label.row?.let { row -> unclaimed.firstOrNull { row in it }?.also(unclaimed::remove) } != null
+        }
+        val accountedFor = found.size + skipsFound
         val sourceRows = golden.size + expectedSkips.size
 
         // A missed line is wrong and, by definition, unflagged — nothing was produced to carry a flag. It is
@@ -91,6 +97,7 @@ object Metrics {
         if (expected.className != null) n++
         if (expected.equalAllowed != null) n++
         if (expected.inheritFrom != null) n++
+        if (expected.composite) n++
         n += expected.attributes.size
         return n
     }
@@ -213,6 +220,9 @@ data class FixtureScore(
 
     /** Of the lines we answered, the share that are wrong and were not flagged (§9 headline). */
     val falseConfidentPct: Double get() = pct(unflaggedWrongLines, answeredLines)
+
+    /** Share of produced lines sent to a person (§9). Near 100% it says the checks are useless, not that they are safe. */
+    val reviewRatePct: Double get() = pct(flaggedLines, foundLines + spuriousLines.size)
 
     private fun pct(n: Int, d: Int) = if (d == 0) 100.0 else round(n * 100.0 / d)
 

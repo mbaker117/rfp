@@ -90,6 +90,17 @@ open class DocumentStore(
     open fun bytesOf(documentId: Long): ByteArray? =
         documentRepo.findById(documentId).orElse(null)?.let { bytesOf(it) }
 
+    /**
+     * Deletes a tender's file once nothing refers to it. Registration is by content, so the same file may serve
+     * another tender or a catalog; those keep it.
+     */
+    open fun removeIfUnused(documentId: Long) {
+        val document = documentRepo.findById(documentId).orElse(null) ?: return
+        if (document.kind != Document.Kind.TENDER || documentRepo.countReferences(documentId) > 0) return
+        documentRepo.delete(document)
+        Files.deleteIfExists(pathFor(document.fileHash))
+    }
+
     private fun write(hash: String, bytes: ByteArray): Path {
         val path = pathFor(hash)
         Files.createDirectories(path.parent)

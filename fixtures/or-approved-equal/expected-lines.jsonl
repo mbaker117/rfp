@@ -1,8 +1,8 @@
 // Golden labels for or-approved-equal. equal_allowed is the field that decides what may be proposed at all.
 // 7.4 forbids substitution explicitly and the document-level permission does not override it.
 // 7.5 names a brand with no qualifier: ambiguous, so it is flagged rather than decided either way.
-{"line_no": "SECTION 7", "skip_reason": "heading"}
-{"line_no": "7.0", "skip_reason": "commercial_terms"}
+{"line_no": "SECTION 7", "row": "SECTION 7", "skip_reason": "heading"}
+{"line_no": "7.0", "row": "Where a manufacturer is named", "skip_reason": "commercial_terms"}
 {"line_no": "7.1", "class_name": "MCCB", "description": "MCCB, 4 pole, 63 A, 25 kA", "qty": 24, "qty_unit": "No.", "attributes": {"poles": 4, "rated_current_a": 63, "breaking_capacity_ka": 25, "brand": "Schneider"}, "equal_allowed": true}
 {"line_no": "7.2", "class_name": "Contactor", "description": "Contactor, 3 pole, 25 A, 230 V coil", "qty": 40, "qty_unit": "No.", "attributes": {"poles": 3, "rated_current_a": 25, "coil_voltage_v": 230, "brand": "ABB"}, "equal_allowed": true}
 {"line_no": "7.3", "class_name": "MCB", "description": "MCB, 1 pole, 16 A, 6 kA, type C", "qty": 150, "qty_unit": "No.", "attributes": {"poles": 1, "rated_current_a": 16, "breaking_capacity_ka": 6, "curve": "C"}, "equal_allowed": true}

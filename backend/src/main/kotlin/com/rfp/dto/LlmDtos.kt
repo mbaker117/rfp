@@ -39,12 +39,3 @@ data class AttributeUsage(val name: String, val products: Int, val samples: List
 data class DuplicateGroup(val canonical: String, val aliases: List<String>, val valueMap: Map<String, String> = emptyMap())
 /** A text spec of one class and how many products carry each of its values. */
 data class ValueUsage(val name: String, val values: Map<String, Int>)
-
-// ── Task 3 output ────────────────────────────────────────
-data class ParsedTenderLine(
-    val className: String,
-    val description: String,
-    val qty: BigDecimal?,
-    val qtyUnit: String?,
-    val attributes: Map<String, Any> = emptyMap()
-)

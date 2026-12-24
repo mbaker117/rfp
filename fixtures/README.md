@@ -18,6 +18,20 @@ plan names; they are not here and cannot be invented.
 | `stamps-watermarks` | pdf | diagonal watermark interleaving with body text; an approval stamp | yes |
 | `injection-attempt` | docx | six escalating instructions aimed at the reader | yes |
 
+## Recorded answers
+
+`recorded.json` in each fixture holds a model's answers to the prompts that fixture produces, so the harness can run
+the production pipeline without calling a model. An answer is found by a hash of the exact prompt. Change the prompt,
+the row parsing or `classes.json` and the gate fails with *No recorded answer*. To record again:
+
+1. `RFP_TENDER_RECORD_DIR=<empty dir> RFP_TENDER_RECORD_MODEL=<model> mvn test -Dtest=TenderAnswerRecorder` writes the prompts.
+2. Have the model answer each `X.prompt.txt` into `X.answer.json`. It must not see the labels.
+3. Run step 1 again. Rows left out of a first answer produce a second prompt; repeat until nothing is waiting.
+4. `HARNESS_REBASELINE=true mvn test -Dtest=ExtractionGateTest`, then review the diff of `baseline-extraction.json`.
+
+`classes.json` is the frozen set of product classes the pipeline chooses from: the labels' own, and some that no
+fixture asks for.
+
 ## The documents are declared, not committed
 
 Each fixture is `fixture.json` (the document, as rows and merges and page text) plus `expected-lines.jsonl` (the

@@ -55,6 +55,9 @@ data class Baseline(
             },
         )
 
+        /** The numbers of the real pipeline, replayed; see [ReplayPipeline]. */
+        fun extractionPath(): Path = defaultPath().resolveSibling("baseline-extraction.json")
+
         /** `/fixtures/baseline.json`, beside the fixtures it describes. */
         fun defaultPath(): Path = sequenceOf(Path.of("../fixtures"), Path.of("fixtures"))
             .firstOrNull { Files.isDirectory(it) }

@@ -1,7 +1,7 @@
 // Golden labels for composites. A composite row must be flagged, not silently reduced to its first product, and
 // the row quantity must not be multiplied across the parts: 6.1 is ONE board containing twelve breakers.
-{"line_no": "SECTION 6", "skip_reason": "heading"}
-{"line_no": "6.1-preamble", "skip_reason": "commercial_terms"}
+{"line_no": "SECTION 6", "row": "SECTION 6", "skip_reason": "heading"}
+{"line_no": "6.1-preamble", "row": "Prices shall include", "skip_reason": "commercial_terms"}
 {"line_no": "6.1", "class_name": "Distribution Board", "description": "Distribution board, 12 way, 250 A TPN, IP54, with 250 A 4P incomer and 11 x 63 A 4P outgoing MCCBs", "qty": 1, "qty_unit": "Set", "attributes": {"ways": 12, "rated_current_a": 250, "ip_rating": "IP54"}, "composite": true, "requires_human_review": true}
 {"line_no": "6.2", "class_name": "Centrifugal Pump", "description": "End suction centrifugal pump, 15 kW, 50 m3/h at 30 m head, with star-delta starter and valves", "qty": 2, "qty_unit": "Set", "attributes": {"power_kw": 15, "flow_m3h": 50, "head_m": 30}, "composite": true, "requires_human_review": true}
 {"line_no": "6.3", "class_name": "Luminaire", "description": "Recessed LED downlight, 18 W, 3000 K, with driver and 3 hour emergency pack", "qty": 85, "qty_unit": "No.", "attributes": {"power_w": 18, "colour_temperature_k": 3000}, "composite": true, "requires_human_review": true}

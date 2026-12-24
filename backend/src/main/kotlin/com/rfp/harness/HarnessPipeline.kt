@@ -33,6 +33,8 @@ data class PipelineOutput(
     val lines: List<ExtractedLine>,
     /** Rows the pipeline saw and deliberately did not extract, keyed as the golden labels key them. */
     val skipped: List<String> = emptyList(),
+    /** The text of each row skipped, for a pipeline that knows exactly which rows those were. */
+    val skippedRows: List<String> = emptyList(),
     val costUsd: BigDecimal? = null,
     val wallClockMs: Long = 0,
 )

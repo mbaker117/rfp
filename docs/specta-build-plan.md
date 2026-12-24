@@ -85,10 +85,10 @@ Exit: §4.4 acceptance criteria met on the pilot principal (≥95% classified, �
 | P1.4 | A3 T3 parse with cell anchors and header schema induction | §4.2 | MISSING — PDFBox text strip only |
 | P1.5 | A6 deterministic validators (plausibility bounds, required-attribute completeness, MPN format, cross-field consistency, anchor presence) | §4.2 | **DONE** — `CatalogValidator`, no LLM (§8.1 code-only row). Several tests pin down what must *not* be flagged, since "the reviewer touches only flagged records" fails equally in both directions |
 | P1.6 | A7 review queue + reviewer UI with rendered source crop | §4.2 | MISSING — everything publishes unreviewed |
-| P1.7 | A8 publish: precedence merge, version increment, index refresh | §4.2 | MISSING |
+| P1.7 | A8 publish: precedence merge, version increment, index refresh | §4.2 | **DONE (merge and diffs)** — `CatalogPublisher` applies the precedence merge and raises `catalog_diff` rows (V18); a refusal that agrees with the catalog raises nothing, because a queue of non-events trains reviewers to ignore it. Index refresh waits on the indexes (P3) |
 | P1.8 | A5 classify by alias → embedding centroid → selection-only LLM over top-10 | §4.2, §8.1 | **PARTIAL — doctrine violation repaired** — `ClassResolver`: alias → lexical shortlist → selection-only `LlmService.selectClass`, which returns an *index* into a given list and is rejected in code if out of range (rule 3 applied to classes). The embedding-centroid rung needs pgvector and an embedding model and is still missing; lexical ranking stands in for it |
 | P1.9 | A4 completion: Arabic-Indic digits, range parsing (`63–100 A` → num/num_hi), locale decimals | §4.2 | **DONE** — `ValueNormalizer`: Arabic-Indic and Extended digits, U+066B/U+066C separators, ranges with comparator (`min. 25 kA` is `gte`, not `eq`), decimal style by document locale, dual ratings refused |
-| P1.10 | §4.4 acceptance measurement and per-principal gating | §4.4 | MISSING |
+| P1.10 | §4.4 acceptance measurement and per-principal gating | §4.4 | **DONE (the gate); UNMEASURABLE here** — `AcceptanceGate` computes classification, datasheet coverage, completeness and decoder-suite status, and **refuses to pass with no human audit**: §4.4's ≤1% attribute error is checked against source PDFs by a person, and nothing in the database substitutes. An audit under 100 records is reported insufficient, not extrapolated |
 
 ## P2 — tender extraction E1–E6
 

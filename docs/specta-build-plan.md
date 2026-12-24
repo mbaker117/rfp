@@ -262,7 +262,22 @@ Exit: top-3 at target on 100 labeled lines; zero out-of-set IDs.
 | P3.3 | M3 rerank + explain: selection-only LLM over a grounded ID set, abstain, schema repair | §6.4 | **DONE** — `Reranker`. `estimateAcceptance` still picks the BEST_ACCEPTANCE variant and shows a percentage; replacing it changes what users see, so it waits for a product decision (D1, D2) |
 | P3.4 | M0 class scoping: alias → centroid margins → τ_class → selection-only LLM → crosswalk | §6.1 | **DONE** except the crosswalk, which needs a second classification system to cross to — `ClassScoper` |
 | P3.5 | Brand / "or approved equal": principal lock, cross-principal widening, alternates labeling | §6.2 | **DONE** — a mandatory make is kept to, or the line is `brand_not_carried` with labelled alternatives |
-| P3.6 | pgvector in the database image and an embedding choice benchmarked on Arabic | §3, §12.6 | PARTIAL — bge-m3 chosen for classes (see *Embeddings, measured*); codes and Arabic product text still to be measured, and pgvector is missing, also from the local Postgres 18 |
+| P3.6 | pgvector in the database image and an embedding choice benchmarked on Arabic | §3, §12.6 | PARTIAL — pgvector is not needed, since only filtered products are compared; bge-m3 chosen for classes (see *Embeddings, measured*); codes and Arabic product text still to be measured, and pgvector is missing, also from the local Postgres 18 |
+
+### P3 exit criterion: not reachable from here (2026-12-25)
+
+P3 is built (PRs #39-#43). §10's exit is *"top-3 ≥ target on 100 labeled lines; zero out-of-set IDs"*. The second half is
+met by construction and tested with a model that names foreign ids in every answer. The first needs 100 lines from real
+tenders, labelled by a sales engineer against the catalog, and a target, which is a product decision.
+
+`MatchingHarnessTest`, 100 synthetic lines and 240 synthetic products: 0 of 75 lines called matched do not comply, all 75
+that have an answer get one, and the product a line was written from is in the first three for 73 of 75 (first for 56).
+Those two figures are with a useless model, so they are retrieval alone; how much a real one adds is unmeasured.
+
+On a copy of the real catalog (19,127 products): 9 s to build the match index once, 42 ms to filter the largest class.
+
+For a person to decide: the list of safety properties (`SafetyCritical`), and whether the `BEST_ACCEPTANCE` variant and its
+percentage go (D1, D2: a model scores acceptance and is shown the price).
 
 ## P4 — verdicts, confidence, corrections
 

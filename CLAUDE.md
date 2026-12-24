@@ -166,6 +166,8 @@ Crawling supplier websites to discover products is a non-goal of the build spec 
 
 Re-running match is an upsert keyed on `match_result.line_id` (unique), and `matchAsync` returns early when status is already `matching`/`done` — that guard is why re-runs first set `pending_match`.
 
+`MatchingDbTest` and `MatchingHarnessTest` run against a real Postgres because the SQL decides. The harness judges compliance with its own few lines of Kotlin; keep it independent of `HardFilter`.
+
 ### LLM integration
 
 `LlmService` owns every prompt and forces JSON-only output. Tasks: `parseCatalogBatch`, `defineClass` (auto-creates a `product_class` + its `attribute_def`s), `defineAttributes` (labels + matchOp for specs added later), `findDuplicateAttributes` (spec keys meaning the same thing), `findValueSynonyms` (value spellings within a spec), `identifyProductUrls`, `readTenderWindow` (prompt in `TenderPrompt`), `estimateAcceptance`, plus crawler tasks `extractCrawlProducts` and `classifyCrawlPage`.

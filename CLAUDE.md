@@ -170,6 +170,14 @@ Re-running match is an upsert keyed on `match_result.line_id` (unique), and `mat
 
 FAB-DIS, Icecat and GUDID mappers are not written. T3/T4/T5 are the existing LLM catalog parse and the (switched-off) crawler.
 
+**A4 normalise and A6 validate** (`ValueNormalizer`, `CatalogValidator`) are the stages where a model's output stops being prose and becomes data, so no model runs in either (§8.1's code-only row).
+
+`ValueNormalizer` fixes four things that corrupt a number silently rather than failing: Arabic-Indic and Extended Arabic-Indic digits (`٢٤` is 24, and left as text a quantity becomes zero — the proposal then under-orders); the Arabic decimal separator U+066B, which looks like a comma and is a decimal point, so `٢٫٥` read as a thousands mark becomes 25; ranges, where `63–100 A` is two numbers and `value_num_hi` exists so it need not be collapsed to one; and `,`/`.` ambiguity, resolved by the document's locale profile because a document is internally consistent and a per-value guess is not. It also keeps the comparator: `min. 25 kA` is `gte`, not `eq`, and those ask for different things. A dual rating (`115/230 V`) is refused rather than resolved — it is two claims, and picking one invents a requirement.
+
+`CatalogValidator` is A6. Each check answers "could this record be wrong in a way nobody would notice?": plausibility bounds (6,300 kA is a lost decimal point), required-attribute completeness (the one failure a per-value check cannot see, because there is no value), MPN format against the principal's pattern, duplicate MPN, class-level cross-field rules (`Ics ≤ Icu`), and anchor presence per rule 4. Plausibility compares the **canonical** value, since the bounds are in canonical units and comparing 4 inches against a millimetre bound rejects a real product. A human value needs no anchor (the human is the provenance) and nor does a decoder value (its grammar is reproducible from the MPN); a parse or a scrape must say where it read it.
+
+Note what is deliberately *not* flagged: an attribute with no `attribute_def` is a schema gap that `AttributeSchemaService` closes after an import, and flagging it would send every newly seen spec to review and destroy §4.2's "the reviewer touches only flagged records" economics.
+
 ### Evaluation harness (`com.rfp.harness`, `/fixtures`, `/contracts`)
 
 The spec makes the harness central — §10: *phases are gated by harness numbers, not vibes* — so it is production code, not a test utility, and runs on every build.

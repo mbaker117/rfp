@@ -2,15 +2,19 @@ package com.rfp.controller
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.rfp.domain.AttributeDef
+import com.rfp.domain.TenderLine
 import com.rfp.repository.AttributeDefRepository
 import com.rfp.repository.ProductPriceRepository
 import com.rfp.repository.ProductRepository
+import com.rfp.repository.ProposalRepository
 import com.rfp.repository.TenderLineRepository
+import com.rfp.repository.TenderRepository
 import com.rfp.repository.TenderSupplierRepository
 import com.rfp.service.ProposalDto
 import com.rfp.service.ProposalService
 import org.springframework.data.domain.PageRequest
 import org.springframework.http.ResponseEntity
+import org.springframework.security.core.Authentication
 import org.springframework.web.bind.annotation.*
 import java.math.BigDecimal
 
@@ -34,27 +38,34 @@ class ProposalController(
     private val productRepo: ProductRepository,
     private val productPriceRepo: ProductPriceRepository,
     private val attrDefRepo: AttributeDefRepository,
-    private val tenderSupplierRepo: TenderSupplierRepository
+    private val tenderSupplierRepo: TenderSupplierRepository,
+    private val tenderRepo: TenderRepository,
+    private val proposalRepo: ProposalRepository,
 ) {
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
 
     @PostMapping
-    fun generate(@PathVariable rfpId: Long): ResponseEntity<Map<String, String>> {
+    fun generate(@PathVariable rfpId: Long, auth: Authentication): ResponseEntity<Map<String, String>> {
+        tenderRepo.ownedBy(rfpId, auth)
         proposalService.generateProposals(rfpId)
         return ResponseEntity.ok(mapOf("status" to "generating"))
     }
 
     @GetMapping
-    fun list(@PathVariable rfpId: Long): ResponseEntity<List<ProposalDto>> =
-        ResponseEntity.ok(proposalService.getProposals(rfpId))
+    fun list(@PathVariable rfpId: Long, auth: Authentication): ResponseEntity<List<ProposalDto>> {
+        tenderRepo.ownedBy(rfpId, auth)
+        return ResponseEntity.ok(proposalService.getProposals(rfpId))
+    }
 
     @PatchMapping("/{proposalId}/lines/{lineId}")
     fun override(
         @PathVariable rfpId: Long,
         @PathVariable proposalId: Long,
         @PathVariable lineId: Long,
-        @RequestBody req: OverrideRequest
+        @RequestBody req: OverrideRequest,
+        auth: Authentication
     ): ResponseEntity<Map<String, String>> {
+        requireOwn(rfpId, proposalId, lineId, auth)
         proposalService.overrideLine(proposalId, lineId, req.productId)
         return ResponseEntity.ok(mapOf("status" to "ok"))
     }
@@ -64,9 +75,10 @@ class ProposalController(
         @PathVariable rfpId: Long,
         @PathVariable proposalId: Long,
         @PathVariable lineId: Long,
-        @RequestParam q: String
+        @RequestParam q: String,
+        auth: Authentication
     ): ResponseEntity<List<SearchResultDto>> {
-        val line = tenderLineRepo.findById(lineId).orElseThrow()
+        val line = requireOwn(rfpId, proposalId, lineId, auth)
         val supplierIds = tenderSupplierRepo.findSupplierIdsByTenderId(rfpId)
         val classId = line.productClass?.id
         val attrDefs = if (classId != null) attrDefRepo.findByProductClassId(classId) else emptyList()
@@ -99,6 +111,18 @@ class ProposalController(
         }.sortedByDescending { it.score }.take(10)
 
         return ResponseEntity.ok(results)
+    }
+
+    /**
+     * The line, when the tender is the user's and both the proposal and the line are that tender's. Checking the
+     * tender alone would let its owner reach anyone's proposal by putting their own tender's id in the address.
+     */
+    private fun requireOwn(rfpId: Long, proposalId: Long, lineId: Long, auth: Authentication): TenderLine {
+        tenderRepo.ownedBy(rfpId, auth)
+        proposalRepo.findById(proposalId).orElse(null)?.takeIf { it.tender.id == rfpId }
+            ?: throw NoSuchElementException("Proposal $proposalId not found")
+        return tenderLineRepo.findById(lineId).orElse(null)?.takeIf { it.tender.id == rfpId }
+            ?: throw NoSuchElementException("Line $lineId not found")
     }
 
     private fun parseJsonMap(json: String): Map<String, Any> = try {

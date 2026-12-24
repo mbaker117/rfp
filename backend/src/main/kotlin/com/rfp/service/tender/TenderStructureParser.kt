@@ -29,8 +29,9 @@ import java.util.zip.ZipInputStream
 @Service
 class TenderStructureParser {
 
-    fun parse(bytes: ByteArray, fileType: String): TenderStructure = when (sniff(bytes) ?: fileType.lowercase()) {
-        "pdf" -> pdf(bytes)
+    /** [scans] reads the pages that hold a picture instead of text; without it they are reported as unread. */
+    fun parse(bytes: ByteArray, fileType: String, scans: ScanReader? = null): TenderStructure = when (sniff(bytes) ?: fileType.lowercase()) {
+        "pdf" -> pdf(bytes, scans)
         "xlsx", "xls" -> spreadsheet(bytes)
         "docx" -> docx(bytes)
         "doc" -> doc(bytes)
@@ -65,7 +66,7 @@ class TenderStructureParser {
 
     // ------------------------------------------------------------------ PDF
 
-    private fun pdf(bytes: ByteArray): TenderStructure {
+    private fun pdf(bytes: ByteArray, scans: ScanReader?): TenderStructure {
         val profile = DocumentTriage.profile(bytes)
         profile.error?.let { throw IllegalArgumentException("The tender $it") }
         val (vision, rest) = profile.pages.partition { it.route == DocumentTriage.Route.T4_VISION }
@@ -74,14 +75,24 @@ class TenderStructureParser {
         val readable = rest.filter { it.characters > 0 }.map { it.page }
 
         val rows = TableRows()
-        val garbled = mutableListOf<Int>()
+        val unread = mutableListOf<Int>()
+        var reason: String? = null
         Loader.loadPDF(bytes).use { document ->
-            PdfLineReader().read(document, readable).forEach { page ->
-                if (Garble.score(page.rows.flatMap { it.cells }.joinToString(" ")) > Garble.PAGE_LIMIT) garbled += page.number
-                else rows.grid(page.rows, exactColumns = false)
+            val text = PdfLineReader().read(document, readable)
+                .filter { page -> Garble.score(page.rows.flatMap { it.cells }.joinToString(" ")) <= Garble.PAGE_LIMIT }
+                .associate { it.number to it.rows }
+            val pictures = (vision.map { it.page } + (readable - text.keys)).toSet()
+            // In page order, scanned or not: an item can start on one page and end on the next.
+            (text.keys + pictures).sorted().forEach { number ->
+                val page = text[number] ?: when (val scan = scans?.read(document, number)) {
+                    is PageScan.Read -> scan.rows
+                    is PageScan.Failed -> null.also { reason = scan.reason }
+                    null -> null.also { reason = "they have no text layer" }
+                }
+                if (page == null) unread += number else rows.grid(page, exactColumns = false)
             }
         }
-        return TenderStructure("pdf", rows.all, (vision.map { it.page } + garbled).sorted(), profile.pageCount)
+        return TenderStructure("pdf", rows.all, unread, profile.pageCount, reason)
     }
 
     // ---------------------------------------------------------- spreadsheets

@@ -12,7 +12,7 @@ plan names; they are not here and cannot be invented.
 | `dittos` | xlsx | `-do-` and `"` standing in for the row above; a chain that ends | yes |
 | `composites` | docx | one priced row asking for several products; quantity must not distribute | yes |
 | `or-approved-equal` | docx | five ways of saying whether a substitute is allowed, including one refusal | yes |
-| `rotated-scan` | pdf | page 1 is a bitmap with no text layer; page 2 is rotated 270° | **no — needs OCR** |
+| `rotated-scan` | pdf | page 1 is a bitmap with no text layer; page 2 is rotated 270° | by the real pipeline, not by the stub |
 | `arabic-indic-digits` | xlsx | RTL sheet, ٠١٢٣٤٥٦٧٨٩ quantities, an Arabic decimal separator | yes |
 | `mixed-units` | xlsx | in/mm, CFM/m³h, AWG/mm², °F/°C, a catalog fraction, a dual rating | yes |
 | `stamps-watermarks` | pdf | diagonal watermark interleaving with body text; an approval stamp | yes |
@@ -55,7 +55,7 @@ preamble, an approval stamp. Without that, a pipeline that drops a real line and
 ignores a heading score identically, and the metric stops meaning anything.
 
 **`requires` makes "we cannot read this" different from "we read it wrongly".** `rotated-scan` declares
-`requires: ["ocr"]`, and the harness reports it as **unsupported** rather than failed. A fixture scored as a
+`requires: ["ocr"]`, and the harness reports it as **unsupported** for a pipeline without OCR, such as the stub, rather than failed. A fixture scored as a
 failure every run is a number people learn to ignore, or worse, tune around. Its labels are written anyway, so
 the day OCR lands it starts scoring without anyone writing labels under deadline.
 

@@ -48,23 +48,32 @@ class AnthropicLlmClient(
 
     override fun call(systemPrompt: String, userMessage: String): String = callDetailed(systemPrompt, userMessage).text
 
-    override fun callDetailed(systemPrompt: String, userMessage: String): LlmResponse =
+    override val readsImages get() = true
+
+    override fun callDetailed(systemPrompt: String, userMessage: String): LlmResponse = ask(systemPrompt, userMessage)
+
+    override fun callWithImage(systemPrompt: String, userMessage: String, image: LlmImage): LlmResponse = ask(systemPrompt, listOf(
+        mapOf("type" to "image", "source" to mapOf("type" to "base64", "media_type" to image.mediaType, "data" to image.base64())),
+        mapOf("type" to "text", "text" to userMessage),
+    ))
+
+    private fun ask(systemPrompt: String, content: Any): LlmResponse =
         try {
-            post(systemPrompt, userMessage)
+            post(systemPrompt, content)
         } catch (e: LlmException) {
             if (claude5 || e.message?.contains("`temperature` is deprecated") != true) throw e
             log.info("Model '{}' rejects temperature; switching to Claude 5 request shape (thinking off)", model)
             claude5 = true
-            post(systemPrompt, userMessage)
+            post(systemPrompt, content)
         }
 
-    private fun post(systemPrompt: String, userMessage: String): LlmResponse {
+    private fun post(systemPrompt: String, content: Any): LlmResponse {
         val body = mapper.writeValueAsString(buildMap<String, Any> {
             put("model", model)
             put("max_tokens", maxTokens)
             if (claude5) put("thinking", mapOf("type" to "disabled")) else put("temperature", 0)
             put("system", systemPrompt)
-            put("messages", listOf(mapOf("role" to "user", "content" to userMessage)))
+            put("messages", listOf(mapOf("role" to "user", "content" to content)))
         })
         val request = Request.Builder()
             .url("${effectiveBaseUrl}messages")

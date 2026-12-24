@@ -124,7 +124,7 @@ class TenderStructureParserTest {
     fun `a scanned page is handed on, not read as empty`() {
         val structure = parse("rotated-scan")
 
-        assertThat(structure.visionPages).containsExactly(1)
+        assertThat(structure.unreadPages).containsExactly(1)
         val sideways = structure.open.single { it.cells.first() == "11.6" }
         assertThat(sideways.anchor.page).isEqualTo(2)
         assertThat(sideways.anchor.bbox).describedAs("no box on a turned page: it would crop the wrong place").isNull()

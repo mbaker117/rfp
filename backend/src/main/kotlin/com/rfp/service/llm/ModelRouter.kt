@@ -4,6 +4,7 @@ import com.rfp.domain.LlmCall
 import com.rfp.repository.LlmCallRepository
 import com.rfp.service.LlmClient
 import com.rfp.service.LlmException
+import com.rfp.service.LlmImage
 import com.rfp.service.LlmResponse
 import com.rfp.service.ModelPricing
 import org.slf4j.LoggerFactory
@@ -72,8 +73,10 @@ class ModelRouter(
         budget: RunBudget? = null,
         tenderId: Long? = null,
         ingestId: Long? = null,
+        image: LlmImage? = null,
     ): LlmResponse {
-        val ladder = ladderFor(task, default)
+        val ladder = ladderFor(task, default).filter { image == null || it.readsImages }
+        if (ladder.isEmpty()) throw NoVisionModelException(task)
         var lastError: Exception? = null
 
         for ((rung, client) in ladder.withIndex()) {
@@ -82,7 +85,8 @@ class ModelRouter(
                 budget?.check(budgetGuard)        // before the attempt: an exhausted run buys nothing more
                 try {
                     return record(task, client, promptVersion, tenderId, ingestId) {
-                        client.callDetailed(systemPrompt, userMessage)
+                        if (image == null) client.callDetailed(systemPrompt, userMessage)
+                        else client.callWithImage(systemPrompt, userMessage, image)
                     }
                 } catch (e: Exception) {
                     lastError = e
@@ -224,6 +228,10 @@ class ModelRouter(
         val RETRYABLE_CODES = setOf(408, 409, 425, 429)
     }
 }
+
+/** The task has a picture and none of its models can look at one. */
+class NoVisionModelException(task: String) :
+    RuntimeException("No model for $task can read images; route it to one that can (rfp.llm.routes)")
 
 /**
  * Which budget a call spends from. A tender has its own, configurable ceiling (`tender.budget_usd`, default $3 —

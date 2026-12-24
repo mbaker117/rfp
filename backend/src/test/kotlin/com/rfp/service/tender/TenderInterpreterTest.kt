@@ -289,8 +289,9 @@ class TenderInterpreterTest {
 
     @Test
     fun `a page nobody could read is an issue, not silence`() {
-        val result = TenderInterpreter(classes).interpret(TenderStructure("pdf", emptyList(), visionPages = listOf(2))) { _, _ -> error("no rows, no call") }
+        val result = TenderInterpreter(classes).interpret(TenderStructure("pdf", emptyList(), unreadPages = listOf(2), unreadReason = "no key")) { _, _ -> error("no rows, no call") }
         assertThat(result.issues.single().kind).isEqualTo(ExtractionIssue.Kind.PAGE_UNREAD)
+        assertThat(result.issues.single().message).contains("Page(s) 2", "no key")
     }
 
     @Test

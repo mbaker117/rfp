@@ -15,12 +15,17 @@ class CachedWindowReader(private val llmService: LlmService, private val cache: 
 
     override fun read(system: String, user: String): LlmResponse {
         val key = sha256("$TENDER_PROMPT_VERSION|${llmService.tenderModels()}|$system|$user")
-        cache.findByCacheKey(key)?.let { return LlmResponse(it.answer, truncated = false) }
+        return cached(key, { WindowAnswerParser.parse(it).let { a -> a.lines.isNotEmpty() || a.skips.isNotEmpty() } }) {
+            llmService.readTenderWindow(system, user)
+        }
+    }
 
-        val response = llmService.readTenderWindow(system, user)
+    /** The stored answer for [key], or a new one, stored when it was complete and [usable]. */
+    fun cached(key: String, usable: (String) -> Boolean, ask: () -> LlmResponse): LlmResponse {
+        cache.findByCacheKey(key)?.let { return LlmResponse(it.answer, truncated = false) }
+        val response = ask()
         // An answer nothing could be read from is worth asking for again, and so is one that was cut off.
-        val usable = !response.truncated && WindowAnswerParser.parse(response.text).let { it.lines.isNotEmpty() || it.skips.isNotEmpty() }
-        if (usable) {
+        if (!response.truncated && usable(response.text)) {
             // Two uploads of one file can race to the same key. Losing that race must not lose the answer.
             runCatching { cache.save(TenderWindowCache(cacheKey = key, answer = response.text)) }
                 .onFailure { log.warn("Could not cache a tender window: {}", it.message) }
@@ -28,6 +33,6 @@ class CachedWindowReader(private val llmService: LlmService, private val cache: 
         return response
     }
 
-    private fun sha256(text: String) =
+    fun sha256(text: String) =
         MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
 }

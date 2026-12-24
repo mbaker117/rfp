@@ -9,6 +9,7 @@ data class GridRow(
     val mergedFrom: Map<Int, Int> = emptyMap(),
     /** Set by a reader that already knows the row is not a requirement, such as a watermark. */
     val autoSkip: SkipReason? = null,
+    val fromImage: Boolean = false,
 )
 
 data class Heading(val cells: List<String>, val roles: List<ColumnRole>)
@@ -99,6 +100,7 @@ class TableRows {
                 inheritsFrom = inheritsFrom,
                 unresolvedDitto = unresolved,
                 sharedQty = sharedQty,
+                fromImage = row.fromImage,
             )
             resolvedByIndex[index] = resolved
             add(built)

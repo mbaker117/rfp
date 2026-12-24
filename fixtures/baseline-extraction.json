@@ -2,8 +2,8 @@
   "pipeline" : "tender-extraction-replay",
   "note" : "The production pipeline replaying recorded answers from claude-haiku (subagent). Synthetic fixtures only: not evidence about real tenders.",
   "lineCoveragePct" : 100.0,
-  "fieldAccuracyPct" : 98.26,
-  "falseConfidentPct" : 5.08,
+  "fieldAccuracyPct" : 98.41,
+  "falseConfidentPct" : 4.62,
   "fixtures" : {
     "arabic-indic-digits" : {
       "lineCoveragePct" : 100.0,
@@ -52,6 +52,12 @@
       "fieldAccuracyPct" : 98.68,
       "falseConfidentPct" : 8.33,
       "foundLines" : 12
+    },
+    "rotated-scan" : {
+      "lineCoveragePct" : 100.0,
+      "fieldAccuracyPct" : 100.0,
+      "falseConfidentPct" : 0.0,
+      "foundLines" : 6
     },
     "stamps-watermarks" : {
       "lineCoveragePct" : 100.0,

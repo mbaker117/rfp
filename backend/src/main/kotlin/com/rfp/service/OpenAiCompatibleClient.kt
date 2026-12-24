@@ -42,24 +42,34 @@ open class OpenAiCompatibleClient(
 
     override fun call(systemPrompt: String, userMessage: String): String = callDetailed(systemPrompt, userMessage).text
 
-    override fun callDetailed(systemPrompt: String, userMessage: String): LlmResponse =
+    override fun callDetailed(systemPrompt: String, userMessage: String): LlmResponse = ask(systemPrompt, userMessage)
+
+    override fun callWithImage(systemPrompt: String, userMessage: String, image: LlmImage): LlmResponse {
+        if (!readsImages) return super.callWithImage(systemPrompt, userMessage, image)
+        return ask(systemPrompt, listOf(
+            mapOf("type" to "image_url", "image_url" to mapOf("url" to "data:${image.mediaType};base64,${image.base64()}")),
+            mapOf("type" to "text", "text" to userMessage),
+        ))
+    }
+
+    private fun ask(systemPrompt: String, content: Any): LlmResponse =
         try {
-            post(systemPrompt, userMessage)
+            post(systemPrompt, content)
         } catch (e: LlmException) {
             // A provider whose models think by default: try once more with it switched off.
             if (thinkingOff || e.message?.contains("Empty LLM response") != true) throw e
             log.info("Model '{}' answered with no content; retrying with thinking disabled", model)
             thinkingOff = true
-            post(systemPrompt, userMessage)
+            post(systemPrompt, content)
         }
 
-    private fun post(systemPrompt: String, userMessage: String): LlmResponse {
+    private fun post(systemPrompt: String, content: Any): LlmResponse {
         val body = mapper.writeValueAsString(buildMap<String, Any> {
             put("model", model)
             put("temperature", 0)
             put("messages", listOf(
                 mapOf("role" to "system", "content" to systemPrompt),
-                mapOf("role" to "user", "content" to userMessage)
+                mapOf("role" to "user", "content" to content)
             ))
             put("max_tokens", maxTokens)
             if (thinkingOff) put("thinking", mapOf("type" to "disabled"))

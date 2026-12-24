@@ -37,6 +37,18 @@ services:
       # Docling loads its table-structure models on first start, which takes minutes on a cold image.
       start_period: 180s
 
+  # Self-hosted embeddings, used to recognise that a class name in a new catalog means an existing class (§4.2 A5).
+  # The model was chosen by measurement, above all on Arabic; see docs/specta-build-plan.md before changing it. It is
+  # downloaded from Hugging Face on first start (2.3 GB) and kept in the volume. Nothing is sent back.
+  embeddings:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
+    # The default batch runs a 15 GB machine out of memory while the model warms up.
+    command: --model-id BAAI/bge-m3 --max-batch-tokens 2048 --auto-truncate
+    ports:
+      - "8085:80"
+    volumes:
+      - embedding-models:/data
+
   backend:
     build: ./backend
     ports:
@@ -55,6 +67,8 @@ services:
       # Not a depends_on: the backend works without Docling, anchoring values to pages instead of cells.
       RFP_DOCLING_BASE_URL: http://docling:5001
       RFP_DOCUMENTS_DIR: /data/documents
+      # Optional in the same way: without it, a new spelling of a class becomes a class of its own.
+      RFP_EMBEDDING_BASE_URL: http://embeddings:80
     volumes:
       # The files every source anchor points into; without a volume they are lost with the container.
       - documents:/data/documents
@@ -71,4 +85,5 @@ services:
 
 volumes:
   documents:
+  embedding-models:
   pgdata:

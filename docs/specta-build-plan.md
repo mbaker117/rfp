@@ -86,7 +86,7 @@ Exit: §4.4 acceptance criteria met on the pilot principal (≥95% classified, �
 | P1.5 | A6 deterministic validators (plausibility bounds, required-attribute completeness, MPN format, cross-field consistency, anchor presence) | §4.2 | **DONE** — `CatalogValidator`, no LLM (§8.1 code-only row). Several tests pin down what must *not* be flagged, since "the reviewer touches only flagged records" fails equally in both directions |
 | P1.6 | A7 review queue + reviewer UI with rendered source crop | §4.2 | **DONE** — `CatalogReviewService` + `/admin/catalog-review` (keyboard-first, §13E) + `SourceCropRenderer`. Needed §4.2 **A1** as well: `DocumentStore` content-addresses source files (V19 `document`), because until now a catalog was parsed and discarded and every anchor pointed at a file nobody kept |
 | P1.7 | A8 publish: precedence merge, version increment, index refresh | §4.2 | **DONE (merge and diffs)** — `CatalogPublisher` applies the precedence merge and raises `catalog_diff` rows (V18); a refusal that agrees with the catalog raises nothing, because a queue of non-events trains reviewers to ignore it. Index refresh waits on the indexes (P3) |
-| P1.8 | A5 classify by alias → embedding centroid → selection-only LLM over top-10 | §4.2, §8.1 | **PARTIAL — doctrine violation repaired** — `ClassResolver`: alias → lexical shortlist → selection-only `LlmService.selectClass`, which returns an *index* into a given list and is rejected in code if out of range (rule 3 applied to classes). The embedding-centroid rung needs pgvector and an embedding model and is still missing; lexical ranking stands in for it |
+| P1.8 | A5 classify by alias → embedding centroid → selection-only LLM over top-10 | §4.2, §8.1 | **DONE, in the ingest path** — `ClassMatcher` and `ClassResolver` with self-hosted bge-m3; see *Embeddings, measured*. The model still *names* classes during extraction and a name nothing matches still creates a class; §8.1 would send it to review instead |
 | P1.9 | A4 completion: Arabic-Indic digits, range parsing (`63–100 A` → num/num_hi), locale decimals | §4.2 | **DONE** — `ValueNormalizer`: Arabic-Indic and Extended digits, U+066B/U+066C separators, ranges with comparator (`min. 25 kA` is `gte`, not `eq`), decimal style by document locale, dual ratings refused |
 | P1.10 | §4.4 acceptance measurement and per-principal gating | §4.4 | **DONE (the gate); UNMEASURABLE here** — `AcceptanceGate` computes classification, datasheet coverage, completeness and decoder-suite status, and **refuses to pass with no human audit**: §4.4's ≤1% attribute error is checked against source PDFs by a person, and nothing in the database substitutes. An audit under 100 records is reported insufficient, not extrapolated |
 
@@ -110,34 +110,22 @@ So P1 is **built but ungated**. What it needs is not more code:
 2. A labelling session with the pilot's sales engineer — which §9 points out is *also* a discovery activity, not
    just a QA chore.
 
-### Where this stands (end of session, 2026-12-24)
+### Where this stands (2026-12-24)
 
-Two of the four items from the "build what's unbuilt in P1" list are done and merged; two are not started.
+**Every P1 deliverable is built.** This session added Docling to the ingest path (PR #26), a fix to the review
+queue (#27), the FAB-DIS, Icecat and GUDID mappers (#28), and A5's embedding rung.
 
-**Done this session:** the A7 reviewer UI with its source crop (PR #24, which also had to add §4.2 **A1**
-document storage — the crop renders from the original file and nothing was keeping one), and Docling-based T3
-table parsing with cell anchors (PR #25).
+**P1's gate still cannot pass**, and code will not change that: no T0 price list has been loaded and no 100-record
+human audit exists. See *P1 exit criterion: not reachable from here* above.
 
-**Not started, and the next session begins here:**
+**What the next session should know:**
 
-1. **FAB-DIS, Icecat and GUDID mappers** (P1.2's remaining T1 formats). `BMEcatMapper` is the pattern to follow:
-   pure code, no model, unknown feature codes staged rather than guessed, and a hardened XML parser — a
-   supplier's feed is untrusted input. FAB-DIS is xlsx (so `T0PriceListParser`'s header-lexicon approach
-   applies), Icecat is XML or JSON over its own API, GUDID is a CSV/API pull whose provenance is
-   `cert_registry` rather than `feed`.
-2. **A5's embedding rung** (P1.8). `ClassResolver` already has the right *mechanism* — alias → shortlist →
-   selection-only — and the shortlist is currently built by crude lexical overlap. §4.2 A5 wants embedding
-   similarity against class-centroid vectors. That needs pgvector in the database and an embedding model, and
-   §4.1's search note is specific: embeddings must be strong on Arabic and on alphanumeric codes, benchmarked on
-   our own fixtures before one is locked in, with `model` stored on every vector so re-embedding is an online
-   migration. **Check whether the local Postgres has pgvector before planning the migration.**
-
-**Still true, and still blocking P1's gate:** no T0 price list has been loaded and no 100-record human audit
-exists, so §4.4 cannot pass. See *P1 exit criterion: not reachable from here* above.
-
-**Two operational notes for whoever picks this up:** `rfp.tenancy.strict` is still off and must be switched on
-before a second tenant is onboarded; and GitHub Actions is still refusing to start jobs because the account is
-billing-locked, so every PR in this session was merged on local test results alone.
+- The feed mappers (T1), price-list parser (T0) and decoders (T2) are not connected to an upload. T0 comes first,
+  because it defines the SKUs the others attach to.
+- Actions is still billing-locked, so PRs are merged on local results. In this session that had hidden two faults on
+  `master`: the app did not start with its default configuration, and one file did not compile.
+- `rfp.tenancy.strict` is still off and must be on before a second tenant is onboarded.
+- Products imported earlier have no source anchors until their catalog is uploaded again.
 
 ### Docling, measured (2026-12-24)
 
@@ -166,6 +154,29 @@ so measure again before assuming this holds for another principal.
 in minutes and its cell anchors hours later. A GPU build would change that. The accurate model also gave up on
 three of five pages (1,024-step decode limit); those are retried with the fast one.
 
+### Embeddings, measured (2026-12-24)
+
+Four multilingual models, self-hosted on a CPU, asked to place products among the 183 classes of the imported
+Grainger catalog. Arabic is 25 class names translated by hand with nothing else to go on, the hardest case.
+
+| Model | English products, top 1 | Arabic names, top 1 / top 10 | Texts per second |
+|---|---|---|---|
+| multilingual-e5-small | 91% | 8% / 28% | 13 |
+| multilingual-e5-base | 91% | 12% / 36% | 12 |
+| paraphrase-multilingual-MiniLM | 89% | 12% / 32% | 40 |
+| **bge-m3** | **92%** | **36% / 68%** | 3 |
+
+**bge-m3 is the choice, for Arabic.** Its speed does not matter here: a class is embedded once. Given the name *and*
+three products, as an import has, it ranked the right class first in 15 of 15 respelled names and 25 of 25 Arabic
+names (the products being English). Speeds were measured on a busy machine and are only comparable roughly.
+
+**Similarity must not decide alone.** With the right class removed, bge-m3 (margin 0.05) still filed 31 of 116
+into a neighbour at a floor of 0.80, 6 at 0.90, and none at 0.95. The bar is therefore 0.95, and nearly every new name goes to the
+model, which chooses from the ten nearest or abstains: one call per new name, remembered as an alias.
+
+Not tested: alphanumeric codes, which §4.1 also asks for, and products described entirely in Arabic; the catalog has
+none. Both matter for product search (P3.2) and should be measured before this model is reused there.
+
 ### What P1 did not build
 
 - ~~P1.4's Docling-based T3 parse with cell anchors~~ — **built**: `DoclingClient` against self-hosted
@@ -178,7 +189,7 @@ three of five pages (1,024-step decode limit); those are retried with the fast o
   with P3.1, which moves the matcher onto the attribute rows.
 - ~~The reviewer UI (P1.6)~~ — **done**, together with A1 document storage, which it turned out to require: the crop needs
   the original file, and nothing was keeping one.
-- **The embedding rung of A5** (P1.8), which needs pgvector and an embedding model.
+- ~~The embedding rung of A5 (P1.8)~~ — **done**, without pgvector: one vector per class needs no index.
 - ~~FAB-DIS, Icecat and GUDID mappers (P1.2)~~ — **done**. FAB-DIS 3.0 was written from one manufacturer's published
   file and the 2.3 manual, because the 3.0 manual is sold; how 3.0 writes a range is therefore assumed to be 2.3's way.
 
@@ -209,7 +220,7 @@ Exit: top-3 at target on 100 labeled lines; zero out-of-set IDs.
 | P3.3 | M3 rerank + explain: selection-only LLM over a grounded ID set, abstain, schema repair | §6.4 | MISSING; the existing `estimateAcceptance` is the opposite contract and §10 says replace it |
 | P3.4 | M0 class scoping: alias → centroid margins → τ_class → selection-only LLM → crosswalk | §6.1 | PARTIAL — single name lookup |
 | P3.5 | Brand / "or approved equal": principal lock, cross-principal widening, alternates labeling | §6.2 | MISSING |
-| P3.6 | pgvector in the database image and an embedding choice benchmarked on Arabic | §3, §12.6 | MISSING — plain `postgres:16-alpine` |
+| P3.6 | pgvector in the database image and an embedding choice benchmarked on Arabic | §3, §12.6 | PARTIAL — bge-m3 chosen for classes (see *Embeddings, measured*); codes and Arabic product text still to be measured, and pgvector is missing, also from the local Postgres 18 |
 
 ## P4 — verdicts, confidence, corrections
 

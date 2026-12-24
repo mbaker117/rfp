@@ -17,10 +17,8 @@ import org.slf4j.LoggerFactory
  * return an id from a list it was given, and an id outside that list is rejected in code.** Hallucinating a
  * class becomes impossible rather than discouraged.
  *
- * Embedding similarity is the missing middle rung — it needs pgvector and an embedding model, neither of which
- * exists here yet — so this falls back to lexical candidate selection. That is a real gap and `docs/` names it;
- * what matters is that the *mechanism* is selection-only from today, because the doctrine violation is the
- * free-texting, not the ranking quality.
+ * The middle rung is [similarity], a ranking by embedding that [ClassMatcher] supplies. Without one, for instance
+ * when no embedding server is configured, candidates are ranked by shared words instead.
  */
 class ClassResolver(
     /** Alias to class id, deterministic and checked first (§4.2 A5). Populated from `attribute_alias`. */
@@ -32,8 +30,13 @@ class ClassResolver(
      * which is what a unit test and an offline import want.
      */
     private val selector: ClassSelector? = null,
+    /** Ranks the classes by embedding similarity, best first; null or an empty answer means the lexical ranking is used. */
+    private val similarity: ClassSimilarity? = null,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
+
+    /** Cosine similarity of a record to one class's centroid. */
+    data class ClassScore(val classId: Long, val score: Double)
 
     data class ClassCandidate(val id: Long, val name: String, val attributeNames: List<String> = emptyList())
 
@@ -49,6 +52,8 @@ class ClassResolver(
     enum class Method {
         /** An alias matched exactly. Deterministic, confidence 1.0. */
         ALIAS,
+        /** The record is close to one class's centroid and clearly less close to every other. */
+        EMBEDDING,
         /** The record's text matched one class far better than any other. */
         LEXICAL,
         /** A model chose from the shortlist. */
@@ -64,6 +69,20 @@ class ClassResolver(
 
         if (classes.isEmpty()) return Resolution(null, 0f, Method.UNRESOLVED)
 
+        val byId = classes.associateBy { it.id }
+        val similar = similarity?.rank(productName).orEmpty().filter { it.classId in byId }
+        if (similar.isNotEmpty()) {
+            val top = similar.first()
+            val margin = top.score - (similar.getOrNull(1)?.score ?: 0.0)
+            val shortlist = similar.take(TOP_N).map { byId.getValue(it.classId) }
+            // Both are needed. The margin says which class is nearest, but the nearest of a set that lacks the right
+            // class is still wrong, and the floor is what notices that.
+            if (top.score >= SIMILARITY_FLOOR && margin >= SIMILARITY_MARGIN) {
+                return Resolution(top.classId, top.score.toFloat().coerceIn(0f, 1f), Method.EMBEDDING, shortlist.map { it.id })
+            }
+            return select(productName, attributeNames, shortlist)
+        }
+
         val ranked = classes
             .map { it to score(normalized, attributeNames, it) }
             .sortedByDescending { it.second }
@@ -78,7 +97,11 @@ class ClassResolver(
             return Resolution(best.first.id, best.second.toFloat().coerceAtMost(1f), Method.LEXICAL, ranked.map { it.first.id })
         }
 
-        val shortlist = ranked.map { it.first }
+        return select(productName, attributeNames, ranked.map { it.first })
+    }
+
+    /** The last rung: a model chooses from [shortlist] or abstains. */
+    private fun select(productName: String, attributeNames: Collection<String>, shortlist: List<ClassCandidate>): Resolution {
         val chosen = selector?.select(productName, attributeNames.toList(), shortlist)
 
         // Rule 3, applied to classes: an id outside the shortlist is rejected in code. A model that invents an
@@ -122,17 +145,26 @@ class ClassResolver(
         return nameOverlap * 0.8 + attributeOverlap * 0.2
     }
 
-    private fun normalize(text: String) = text.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
-
     private fun words(text: String) = text.split(' ').filter { it.length > 2 }.toSet()
 
-    private companion object {
+    companion object {
+        /** The form names are compared and aliases stored in: lower case, words separated by single spaces. */
+        fun normalize(text: String) = text.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+
         /** §4.2 A5 says ten. */
-        const val TOP_N = 10
-        const val CLEAR_WIN = 0.75
-        const val MARGIN = 0.25
+        private const val TOP_N = 10
+        private const val CLEAR_WIN = 0.75
+        private const val MARGIN = 0.25
+        /**
+         * How close and how clear a match has to be for no model to be asked. Deliberately near certainty, because the
+         * mistakes are not equal: a needless class can be merged later, while products filed into the wrong one are
+         * compared by its rules from then on. Measured on a real 183-class catalog with one class removed at a time,
+         * similarity alone is confidently wrong about close relatives such as start and run capacitors.
+         */
+        const val SIMILARITY_FLOOR = 0.95
+        const val SIMILARITY_MARGIN = 0.03
         /** A model's choice is plausible, not certain; §4.4 gates on class coverage and this feeds it. */
-        const val SELECTED_CONFIDENCE = 0.75f
+        private const val SELECTED_CONFIDENCE = 0.75f
     }
 }
 
@@ -144,4 +176,9 @@ class ClassResolver(
  */
 fun interface ClassSelector {
     fun select(productName: String, attributeNames: List<String>, candidates: List<ClassResolver.ClassCandidate>): Long?
+}
+
+/** Ranks the known classes by how close a record is to each, best first. Null when it cannot tell. */
+fun interface ClassSimilarity {
+    fun rank(productName: String): List<ClassResolver.ClassScore>?
 }

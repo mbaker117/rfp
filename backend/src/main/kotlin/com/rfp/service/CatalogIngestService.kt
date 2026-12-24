@@ -7,6 +7,7 @@ import com.rfp.domain.*
 import com.rfp.dto.*
 import com.rfp.repository.*
 import com.rfp.service.catalog.CatalogAnchorService
+import com.rfp.service.catalog.ClassMatcher
 import com.rfp.service.catalog.DocumentStore
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.dao.DataIntegrityViolationException
@@ -39,6 +40,7 @@ open class CatalogIngestService(
     @Value("\${rfp.llm.model:}") private val model: String = "",
     private val documentStore: DocumentStore? = null,
     private val anchorService: CatalogAnchorService? = null,
+    private val classMatcher: ClassMatcher? = null,
 ) {
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
 
@@ -281,9 +283,7 @@ open class CatalogIngestService(
         createdIds: MutableSet<Long> = mutableSetOf()
     ): List<Long> =
         parsed.map { p ->
-            val productClass = resolveOrCreateClass(p.className, parsed
-                .filter { it.className == p.className }
-                .take(5).map { it.name + " " + it.attributes.toString() })
+            val (productClass, classConfidence) = resolveOrCreateClass(p.className, parsed.filter { it.className == p.className })
             touchedClassIds += productClass.id
 
             val defs = attrDefRepo.findByProductClassId(productClass.id)
@@ -302,6 +302,7 @@ open class CatalogIngestService(
                     productClass = productClass,
                     attributes = attrsJson,
                     isStale = false,
+                    classConfidence = classConfidence,
                     updatedAt = Instant.now()
                 ))
             } else {
@@ -311,6 +312,7 @@ open class CatalogIngestService(
                     name = p.name,
                     mpn = p.mpn,
                     attributes = attrsJson,
+                    classConfidence = classConfidence,
                     source = source
                 ))
                 seenIds.add(saved.id)
@@ -335,9 +337,15 @@ open class CatalogIngestService(
             product.id
         }
 
-    private fun resolveOrCreateClass(className: String, samples: List<String>): ProductClass {
-        productClassRepo.findByNameIgnoreCase(className)?.let { return it }
-        val definition = llmService.defineClass(className, samples)
+    /**
+     * The class of that name, else the class it is another name for (§4.2 A5), else a new one. The confidence is null
+     * for a new class: nothing has judged yet whether the catalog needed it.
+     */
+    private fun resolveOrCreateClass(className: String, products: List<ParsedProduct>): Pair<ProductClass, Float?> {
+        productClassRepo.findByNameIgnoreCase(className)?.let { return it to 1.0f }
+        classMatcher?.match(className, products.map { it.name }.distinct(), products.flatMap { it.attributes.keys }.distinct())
+            ?.let { return it.productClass to it.confidence }
+        val definition = llmService.defineClass(className, products.take(5).map { it.name + " " + it.attributes.toString() })
         val productClass = productClassRepo.save(ProductClass(name = definition.className, autoCreated = true))
         definition.attributeDefs.forEach { d ->
             attrDefRepo.save(AttributeDef(
@@ -348,7 +356,7 @@ open class CatalogIngestService(
                 allowedValues = d.allowedValues.toTypedArray()
             ))
         }
-        return productClass
+        return productClass to null
     }
 
     private companion object {

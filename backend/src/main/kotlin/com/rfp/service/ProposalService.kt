@@ -15,7 +15,9 @@ data class EnrichedAlt(
     val productId: Long, val name: String, val mpn: String?,
     val score: Int, val attributeVerdicts: List<Map<String, Any?>>,
     val price: BigDecimal?, val currency: String,
-    val description: String?, val manualLink: String?, val supplierName: String
+    val description: String?, val manualLink: String?, val supplierName: String,
+    /** Requirements this product does not meet. */
+    val relaxations: List<String> = emptyList()
 )
 
 data class SelectedProductDto(
@@ -91,7 +93,10 @@ open class ProposalService(
     private fun generateVariantLines(proposal: Proposal, lines: List<TenderLine>) {
         lines.forEach { line ->
             val matchResult = matchResultRepo.findByLineId(line.id)
+            // The alternatives also list near misses, for a person to look at. A proposal may choose only one that
+            // falls short in nothing the match itself does not, or "cheapest" would offer an unsafe product.
             val alts: List<EnrichedAlt> = parseAlts(matchResult?.alternatives)
+                .filter { alt -> matchResult != null && alt.relaxations.all { it in matchResult.relaxations } }
 
             val (selectedProduct, matchScore) = when (proposal.variant) {
                 "PERFECT" -> Pair(matchResult?.product, matchResult?.score?.toBigDecimal())

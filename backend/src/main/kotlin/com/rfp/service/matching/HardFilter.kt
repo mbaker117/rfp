@@ -1,0 +1,106 @@
+package com.rfp.service.matching
+
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.stereotype.Service
+import java.util.UUID
+
+/** How a product answers one requirement. */
+enum class Answer { COMPLIANT, DEVIATION, UNVERIFIABLE }
+
+/** A product in scope and its answer to every requirement, in the order they were asked. */
+data class Candidate(val productId: Long, val answers: List<Answer>, val relaxations: List<String> = emptyList()) {
+    val compliant: Int get() = answers.count { it == Answer.COMPLIANT }
+    val eligible: Boolean get() = answers.all { it == Answer.COMPLIANT }
+}
+
+/** Where to look: the suppliers chosen for the tender and the classes the line was scoped to. */
+data class Scope(val tenantId: UUID, val supplierIds: Collection<Long>, val classIds: Collection<Long>)
+
+/**
+ * M1 of §6.2: the line's requirements compiled into one SQL statement over the match index. Postgres does the
+ * comparing, in canonical units, so this statement is the only definition of what satisfies a requirement.
+ *
+ * It returns every product in scope with its answers instead of only those that pass. The relaxation ladder needs to
+ * know what the others fail, and a missing value (UNVERIFIABLE) must never look like a wrong one (rule 5).
+ */
+@Service
+open class HardFilter(private val jdbc: JdbcTemplate) {
+
+    open fun pool(scope: Scope, requirements: List<Requirement>): List<Candidate> {
+        if (scope.supplierIds.isEmpty() || scope.classIds.isEmpty()) return emptyList()
+        val selectArgs = mutableListOf<Any>()
+        val answers = requirements.mapIndexed { i, r -> "${answer("v$i", r, selectArgs)} AS a$i" }
+        val joins = requirements.indices.joinToString("\n") { "LEFT JOIN product_index_value v$it ON v$it.product_id = p.id AND v$it.name = ?" }
+        val sql = """SELECT p.id${answers.joinToString("") { ", $it" }}
+            FROM product p JOIN product_index i ON i.product_id = p.id
+            $joins
+            WHERE p.tenant_id = ? AND p.supplier_id = ANY (?) AND p.class_id = ANY (?) AND $OFFERED
+            ORDER BY p.id"""
+        val args = selectArgs + requirements.map { it.name } + listOf(scope.tenantId, scope.supplierIds.toTypedArray(), scope.classIds.toTypedArray())
+        return jdbc.query(sql, { rs, _ ->
+            Candidate(rs.getLong(1), requirements.indices.map { ANSWERS.getValue(rs.getString(it + 2)) })
+        }, *args.toTypedArray())
+    }
+
+    /** Whether any product these suppliers offer is of make [brand], in whatever class. */
+    open fun carries(scope: Scope, brand: String): Boolean = jdbc.queryForObject(
+        "SELECT EXISTS (SELECT 1 FROM product p JOIN product_index i ON i.product_id = p.id WHERE p.tenant_id = ? AND p.supplier_id = ANY (?) AND $OFFERED AND $SAME_MAKE)",
+        Boolean::class.java, scope.tenantId, scope.supplierIds.toTypedArray(), brand, brand, brand,
+    ) ?: false
+
+    /** Values are always parameters; only the shape of the comparison is text, and it comes from this function. */
+    private fun answer(v: String, r: Requirement, args: MutableList<Any>): String {
+        fun case(unknown: String, satisfied: String, vararg values: Any): String {
+            args.addAll(values)
+            return "CASE WHEN $unknown THEN 'U' WHEN $satisfied THEN 'C' ELSE 'D' END"
+        }
+        if (r.op == Requirement.BRAND) return case("i.brand IS NULL", SAME_MAKE, r.value.txt, r.value.txt, r.value.txt)
+        if (r.op == "superset") return case("$v.txt IS NULL",
+            "string_to_array(regexp_replace($v.txt, '\\s*[,;&]\\s*', ';', 'g'), ';') @> string_to_array(?, ';')", r.value.txt.replace(Regex("""\s*[,;&]\s*"""), ";"))
+        val num = r.value.num
+        if (num == null) return case("$v.txt IS NULL", "$v.txt = ?", r.value.txt)
+        // Unit conversion leaves rounding behind: 4 in is 101.6 mm however many decimals either side kept.
+        val slack = maxOf(Math.abs(num) * TOLERANCE, 1e-9)
+        val unknown = "$v.num IS NULL"
+        return when (r.op) {
+            "gte" -> case(unknown, "coalesce($v.num_hi, $v.num) >= ?", num - slack)
+            "gt" -> case(unknown, "coalesce($v.num_hi, $v.num) > ?", num + slack)
+            "lte" -> case(unknown, "$v.num <= ?", num + slack)
+            "lt" -> case(unknown, "$v.num < ?", num - slack)
+            // An adjustable product answers a single value inside its range; a fixed one cannot answer a range.
+            else -> case(unknown, "$v.num <= ? AND coalesce($v.num_hi, $v.num) >= ?", num + slack, (r.value.numHi ?: num) - slack)
+        }
+    }
+
+    companion object {
+        /** Sellable null means nobody has confirmed it, which stays matchable (build plan, *T0 origin and sellable*). */
+        const val OFFERED = "NOT p.is_stale AND p.lifecycle = 'active' AND p.sellable IS DISTINCT FROM FALSE"
+        /** "Schneider" and "Schneider Electric" are one make; "ABB" and "ABBA" are not. */
+        private const val SAME_MAKE = "(i.brand = ? OR starts_with(i.brand, ? || ' ') OR starts_with(?, i.brand || ' '))"
+        private const val TOLERANCE = 1e-4
+        private val ANSWERS = mapOf("C" to Answer.COMPLIANT, "D" to Answer.DEVIATION, "U" to Answer.UNVERIFIABLE)
+    }
+}
+
+/**
+ * The relaxation ladder of §6.2, climbed only when no product answers everything. The order is fixed: set aside as few
+ * requirements as possible, and prefer a product that does not state a value over one that states a wrong one. Each
+ * requirement set aside is written on the candidate, and a fixed one never is.
+ */
+object RelaxationLadder {
+    fun climb(pool: List<Candidate>, requirements: List<Requirement>): List<Candidate> {
+        val eligible = pool.filter { it.eligible }
+        if (eligible.isNotEmpty()) return eligible
+        val possible = pool.filter { c -> c.answers.withIndex().none { (i, a) -> a != Answer.COMPLIANT && requirements[i].fixed } }
+            // Setting nearly everything aside finds a product, not an answer.
+            .filter { it.compliant * 100 >= requirements.size * MIN_COMPLIANT_PCT }
+        val rung = possible.minOfOrNull(::cost) ?: return emptyList()
+        return possible.filter { cost(it) == rung }.map { c ->
+            c.copy(relaxations = c.answers.mapIndexedNotNull { i, a -> requirements[i].name.takeIf { a != Answer.COMPLIANT } })
+        }
+    }
+
+    private fun cost(c: Candidate): Int = c.answers.count { it != Answer.COMPLIANT } * 1_000 + c.answers.count { it == Answer.DEVIATION }
+
+    const val MIN_COMPLIANT_PCT = 40
+}

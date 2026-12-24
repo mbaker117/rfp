@@ -1,0 +1,224 @@
+package com.rfp.service.matching
+
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.rfp.domain.*
+import com.rfp.repository.*
+import com.rfp.service.MatchingEngineService
+import jakarta.persistence.EntityManager
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase
+import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest
+import org.springframework.jdbc.core.JdbcTemplate
+import java.math.BigDecimal
+import java.util.UUID
+
+/** The matcher against a real Postgres, because the SQL is what decides whether a product complies. Rolled back. */
+@DataJpaTest
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+class MatchingDbTest(
+    @Autowired val users: AppUserRepository, @Autowired val tenders: TenderRepository, @Autowired val lines: TenderLineRepository,
+    @Autowired val tenderSuppliers: TenderSupplierRepository, @Autowired val suppliers: SupplierRepository, @Autowired val products: ProductRepository,
+    @Autowired val classes: ProductClassRepository, @Autowired val defs: AttributeDefRepository, @Autowired val results: MatchResultRepository,
+    @Autowired val prices: ProductPriceRepository, @Autowired val attributes: ProductAttributeRepository, @Autowired val em: EntityManager, @Autowired val jdbc: JdbcTemplate,
+) {
+    private val json = ObjectMapper()
+    private lateinit var supplier: Supplier
+    private lateinit var mccb: ProductClass
+    private lateinit var tender: Tender
+    private val index by lazy { MatchIndex(jdbc) }
+    private val engine by lazy { MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, index, HardFilter(jdbc)) }
+
+    @BeforeEach
+    fun setUp() {
+        val tag = UUID.randomUUID().toString().take(8)
+        supplier = suppliers.save(Supplier(name = "S-$tag"))
+        mccb = classes.save(ProductClass(name = "MCCB-$tag"))
+        listOf(Triple("poles", "numeric", "eq"), Triple("rated_current_a", "numeric", "gte"), Triple("breaking_capacity_ka", "numeric", "gte"), Triple("depth_mm", "numeric", "lte"),
+            Triple("insulation_class", "text", "gte"), Triple("mounting", "text", "eq"), Triple("certifications", "text", "superset")).forEach { (n, type, op) ->
+            defs.save(AttributeDef(productClass = mccb, name = n, label = n, datatype = type, matchOp = op))
+        }
+        val user = users.save(AppUser(username = "u-$tag", passwordHash = "x"))
+        tender = tenders.save(Tender(userId = user.id, filename = "t", fileType = "pdf", status = "pending_match"))
+    }
+
+    private fun product(name: String, mpn: String? = null, change: (Product) -> Product = { it }, vararg specs: Pair<String, Any>): Product =
+        products.save(change(Product(supplier = supplier, productClass = mccb, name = name, mpn = mpn, source = "upload", attributes = json.writeValueAsString(specs.toMap()))))
+
+    private fun product(name: String, vararg specs: Pair<String, Any>) = product(name, null, { it }, *specs)
+
+    private fun match(vararg specs: Pair<String, Any>, description: String = "a breaker", contract: String? = null, productClass: ProductClass? = mccb): MatchResult {
+        val line = lines.save(TenderLine(tender = tender, rawText = "x", description = description, productClass = productClass, attributes = json.writeValueAsString(specs.toMap()), extracted = contract))
+        em.flush()
+        engine.matchTender(tender, listOf(supplier.id))
+        em.flush()
+        return results.findByLineId(line.id)!!
+    }
+
+    private fun MatchResult.verdict(name: String): String = json.readTree(attributeVerdicts).single { it["attr"].asText() == name }["verdict"].asText()
+    private fun MatchResult.others(): List<JsonNode> = json.readTree(alternatives).toList()
+
+    // ------------------------------------------------- what satisfies a requirement
+
+    @Test
+    fun `at least, at most and exactly are compared as the class defines them`() {
+        product("weak", "poles" to 4, "rated_current_a" to 63, "breaking_capacity_ka" to 16, "depth_mm" to 80)
+        product("deep", "poles" to 4, "rated_current_a" to 63, "breaking_capacity_ka" to 36, "depth_mm" to 200)
+        product("three pole", "poles" to 3, "rated_current_a" to 63, "breaking_capacity_ka" to 36, "depth_mm" to 80)
+        val right = product("right", "poles" to "4", "rated_current_a" to 100.0, "breaking_capacity_ka" to 36, "depth_mm" to 80)
+
+        val result = match("poles" to 4, "rated_current_a" to 63, "breaking_capacity_ka" to 25, "depth_mm" to 100)
+
+        assertThat(result.product?.id).isEqualTo(right.id)
+        assertThat(result.status to result.score).isEqualTo("matched" to 100)
+        assertThat(result.reason).isNull()
+        assertThat(result.others().map { it["name"].asText() }).containsExactlyInAnyOrder("weak", "deep", "three pole")
+        assertThat(result.others()).allSatisfy { assertThat(it["relaxations"]).isNotEmpty() }
+    }
+
+    @Test
+    fun `fractions, ranks and conversion leftovers are read as numbers`() {
+        product("a", "depth_mm" to "13 3/8", "insulation_class" to "Class H", "rated_current_a" to 101.60001)
+        val result = match("depth_mm" to 14, "insulation_class" to "F", "rated_current_a" to 101.6)
+        assertThat(result.status).isEqualTo("matched")
+        assertThat(json.readTree(result.attributeVerdicts).first { it["attr"].asText() == "depth_mm" }["offered"].asText()).isEqualTo("13 3/8")
+    }
+
+    @Test
+    fun `an adjustable product covers a value or a range inside its own, a fixed one covers no range`() {
+        val adjustable = product("adjustable", "poles" to "63-100")
+        product("fixed", "poles" to 80)
+        assertThat(match("poles" to 80).others().size).describedAs("both answer 80").isEqualTo(1)
+        assertThat(match("poles" to "70-90").product?.id).isEqualTo(adjustable.id)
+        assertThat(match("poles" to "50-90").product).isNull()
+    }
+
+    @Test
+    fun `all required certificates have to be there, in any order`() {
+        product("one", "certifications" to "CE")
+        val both = product("both", "certifications" to "UL, CE; KEMA")
+        assertThat(match("certifications" to "ce, ul").product?.id).isEqualTo(both.id)
+    }
+
+    @Test
+    fun `the tender's own at least outranks the usual meaning`() {
+        val four = product("four", "poles" to 4)
+        val contract = """{"attributes":[{"name":"poles","comparator":"gte"}]}"""
+        assertThat(match("poles" to 3, contract = contract).product?.id).isEqualTo(four.id)
+        assertThat(match("poles" to 3).product).isNull()
+    }
+
+    // ------------------------------------------------------------------ the ladder
+
+    @Test
+    fun `a value the product does not state is unverifiable, never a deviation, and never a match`() {
+        product("silent", "poles" to 4, "rated_current_a" to 63)
+        val result = match("poles" to 4, "rated_current_a" to 63, "mounting" to "din rail")
+        assertThat(result.verdict("mounting")).isEqualTo("UNVERIFIABLE")
+        assertThat(result.status to result.reason).isEqualTo("partial" to "requirements_set_aside")
+        assertThat(result.relaxations).containsExactly("mounting")
+    }
+
+    @Test
+    fun `not stating a value is preferred to stating a wrong one`() {
+        product("wrong", "poles" to 4, "rated_current_a" to 63, "mounting" to "plug-in")
+        val silent = product("silent", "poles" to 4, "rated_current_a" to 63)
+        assertThat(match("poles" to 4, "rated_current_a" to 63, "mounting" to "din rail").product?.id).isEqualTo(silent.id)
+    }
+
+    @Test
+    fun `a safety requirement is never set aside`() {
+        product("weak", "poles" to 4, "rated_current_a" to 63, "breaking_capacity_ka" to 16)
+        product("silent", "poles" to 4, "rated_current_a" to 63)
+        val result = match("poles" to 4, "rated_current_a" to 63, "breaking_capacity_ka" to 25)
+        assertThat(result.product).isNull()
+        assertThat(result.status to result.reason).isEqualTo("not_found" to "no_compliant_product")
+        assertThat(result.others()).hasSize(2).allSatisfy { assertThat(it["relaxations"].map(JsonNode::asText)).containsExactly("breaking_capacity_ka") }
+    }
+
+    @Test
+    fun `a person can say that a property is or is not a safety matter`() {
+        defs.findByProductClassId(mccb.id).forEach { if (it.name == "breaking_capacity_ka") defs.save(it.copy(safetyCritical = false)) }
+        product("weak", "poles" to 4, "rated_current_a" to 63, "breaking_capacity_ka" to 16)
+        assertThat(match("poles" to 4, "rated_current_a" to 63, "breaking_capacity_ka" to 25).relaxations).containsExactly("breaking_capacity_ka")
+    }
+
+    // ----------------------------------------------------------------------- brand
+
+    @Test
+    fun `a mandatory make is kept to, and one nobody carries is said so`() {
+        product("abb", "brand" to "ABB", "poles" to 4)
+        val schneider = product("se", "brand" to "Schneider Electric", "poles" to 4)
+        product("none", "poles" to 4)
+
+        assertThat(match("brand" to "Schneider", "poles" to 4).product?.id).isEqualTo(schneider.id)
+
+        val missing = match("brand" to "Eaton", "poles" to 4)
+        assertThat(missing.product).isNull()
+        assertThat(missing.reason).isEqualTo("brand_not_carried")
+        assertThat(missing.others()).isNotEmpty().allSatisfy { assertThat(it["relaxations"].map(JsonNode::asText)).contains("brand") }
+        assertThat(match("brand" to "AB", "poles" to 4).reason).describedAs("AB is not ABB").isEqualTo("brand_not_carried")
+    }
+
+    // ------------------------------------------------------------- named products
+
+    @Test
+    fun `a named product is found by number or name, and still checked`() {
+        val named = product("Fluke 179", "FL-179", { it }, "poles" to 4)
+        assertThat(match("mpn" to "fl-179").let { Triple(it.product?.id, it.matchType, it.score) }).isEqualTo(Triple(named.id, "exact", 100))
+        assertThat(match(description = "fluke 179").status).isEqualTo("matched")
+        assertThat(match(description = "FL-179", productClass = null).product?.id).isEqualTo(named.id)
+
+        val differs = match("mpn" to "FL-179", "poles" to 3)
+        assertThat(differs.status to differs.reason).isEqualTo("partial" to "named_product_deviates")
+    }
+
+    // ----------------------------------------------------------- what is on offer
+
+    @Test
+    fun `stale, obsolete and unsellable products are not offered, unconfirmed ones are`() {
+        product("stale", null, { it.copy(isStale = true) }, "poles" to 4)
+        product("obsolete", null, { it.copy(lifecycle = "obsolete") }, "poles" to 4)
+        product("not sold", null, { it.copy(sellable = false) }, "poles" to 4)
+        assertThat(match("poles" to 4).reason).isEqualTo("no_product_in_class")
+        val unknown = product("unconfirmed", "poles" to 4)
+        assertThat(match("poles" to 4).product?.id).isEqualTo(unknown.id)
+    }
+
+    @Test
+    fun `a line without a class or without requirements is not called matched`() {
+        product("any", "poles" to 4)
+        assertThat(match("poles" to 4, productClass = null).reason).isEqualTo("class_uncertain")
+        assertThat(match().let { it.status to it.reason }).isEqualTo("partial" to "nothing_to_check")
+    }
+
+    // -------------------------------------------------------------------- the index
+
+    @Test
+    fun `a reviewer's correction and a later change of the product both reach the next match`() {
+        val p = product("p", "poles" to 3)
+        assertThat(match("poles" to 4).product).isNull()
+
+        val def = defs.findByProductClassId(mccb.id).single { it.name == "poles" }
+        attributes.save(ProductAttribute(productId = p.id, attrDefId = def.id, valueNum = BigDecimal(4), valueCanonical = BigDecimal(4), provenance = Provenance.HUMAN))
+        val corrected = match("poles" to 4)
+        assertThat(corrected.product?.id).isEqualTo(p.id)
+        assertThat(json.readTree(corrected.attributeVerdicts)[0]["offered"].asText()).describedAs("shows what was compared").isEqualTo("4")
+
+        products.save(p.copy(attributes = """{"poles":3,"mounting":"DIN rail"}"""))
+        assertThat(match("poles" to 4, "mounting" to "din rail").status).isEqualTo("matched")
+        assertThat(index.refresh(tender.tenantId, listOf(supplier.id), listOf(mccb.id))).describedAs("nothing changed since").isZero()
+    }
+
+    @Test
+    fun `matching again replaces the result, and values cannot break out of the query`() {
+        product("p", "mounting" to "x'; DROP TABLE product; --")
+        val first = match("mounting" to "x'; DROP TABLE product; --")
+        assertThat(first.status).isEqualTo("matched")
+        engine.matchTender(tender, listOf(supplier.id))
+        assertThat(results.findByLineId(first.line.id)?.id).isEqualTo(first.id)
+    }
+}

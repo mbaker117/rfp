@@ -4,10 +4,10 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.rfp.domain.*
 import com.rfp.repository.*
+import com.rfp.service.matching.*
 import org.springframework.scheduling.annotation.Async
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
-import kotlin.math.abs
 
 data class AttributeVerdict(
     val attr: String,
@@ -16,8 +16,30 @@ data class AttributeVerdict(
     val verdict: String   // COMPLIANT, DEVIATION, UNVERIFIABLE
 )
 
-data class CandidateScore(val productId: Long, val score: Int, val verdicts: List<AttributeVerdict>)
+/** Why a line has no product, or why the one it has needs a person. Stored in `match_result.reason`. */
+enum class MatchReason {
+    /** The tender insists on a make none of the chosen suppliers offer. */
+    BRAND_NOT_CARRIED,
+    /** Nothing meets the requirements, even after setting aside those that may be. */
+    NO_COMPLIANT_PRODUCT,
+    /** The class is right and the suppliers offer nothing in it. */
+    NO_PRODUCT_IN_CLASS,
+    /** Nobody could say what kind of product the line asks for. */
+    CLASS_UNCERTAIN,
+    /** Shown although it misses requirements; they are listed in `relaxations`. */
+    REQUIREMENTS_SET_ASIDE,
+    /** The line states nothing that could be checked. */
+    NOTHING_TO_CHECK,
+    /** The tender names this product, and it differs from what the tender asks of it. */
+    NAMED_PRODUCT_DEVIATES;
 
+    val code: String get() = name.lowercase()
+}
+
+/**
+ * Matches tender lines to products (§6). The database decides what satisfies a requirement ([HardFilter]); this class
+ * turns its answers into one result per line. No model takes part in whether a product complies.
+ */
 @Service
 open class MatchingEngineService(
     private val tenderRepo: TenderRepository,
@@ -26,7 +48,9 @@ open class MatchingEngineService(
     private val productRepo: ProductRepository,
     private val attrDefRepo: AttributeDefRepository,
     private val matchResultRepo: MatchResultRepository,
-    private val productPriceRepo: ProductPriceRepository
+    private val productPriceRepo: ProductPriceRepository,
+    private val index: MatchIndex,
+    private val filter: HardFilter,
 ) {
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
 
@@ -46,169 +70,147 @@ open class MatchingEngineService(
         }
     }
 
-    fun matchTender(tender: Tender, supplierIds: List<Long>) {
-        val lines = tenderLineRepo.findByTenderId(tender.id)
-        lines.forEach { line -> matchLine(line, supplierIds) }
-    }
+    fun matchTender(tender: Tender, supplierIds: List<Long>) = matchLines(tender, tenderLineRepo.findByTenderId(tender.id), supplierIds)
 
     /** Matches single lines again after a person changed them, leaving every other line's result alone. */
     @Transactional
-    open fun rematch(tenderId: Long, lines: List<TenderLine>) {
-        val supplierIds = tenderSupplierRepo.findSupplierIdsByTenderId(tenderId)
-        lines.forEach { matchLine(it, supplierIds) }
+    open fun rematch(tenderId: Long, lines: List<TenderLine>) =
+        matchLines(tenderRepo.findById(tenderId).orElseThrow(), lines, tenderSupplierRepo.findSupplierIdsByTenderId(tenderId))
+
+    private fun matchLines(tender: Tender, lines: List<TenderLine>, supplierIds: List<Long>) {
+        index.refresh(tender.tenantId, supplierIds, lines.mapNotNull { it.productClass?.id }.distinct())
+        lines.forEach { line ->
+            val outcome = outcomeFor(line, Scope(tender.tenantId, supplierIds, listOfNotNull(line.productClass?.id)))
+            save(line, outcome)
+        }
     }
 
-    private fun matchLine(line: TenderLine, supplierIds: List<Long>) {
-        // Stage 1: exact name match, then exact MPN match (short-circuit: MPN only if name misses)
-        val exactByName = line.description?.let {
-            productRepo.findBySupplierIdInAndIsStaleAndNameIgnoreCase(supplierIds, false, it)
-        } ?: emptyList()
-        val exactMatch = exactByName.firstOrNull()
-            ?: line.description?.let {
-                productRepo.findBySupplierIdInAndIsStaleAndMpnIgnoreCase(supplierIds, false, it)
-            }?.firstOrNull()
+    /** What was decided for a line, before it is written down. */
+    private data class Outcome(
+        val best: Candidate?,
+        val status: String,
+        val reason: MatchReason? = null,
+        val alternatives: List<Candidate> = emptyList(),
+        val requirements: List<Requirement> = emptyList(),
+        val named: Boolean = false,
+    )
 
-        // Upsert: reuse existing result row if this line was already matched
-        val existingId = matchResultRepo.findByLineId(line.id)?.id ?: 0L
+    private fun outcomeFor(line: TenderLine, scope: Scope): Outcome {
+        val defs = line.productClass?.let { attrDefRepo.findByProductClassId(it.id) }.orEmpty().associateBy { it.name }
+        val attributes: Map<String, Any?> = mapper.readValue(line.attributes)
+        val requirements = Requirement.of(attributes, line.extracted?.let(mapper::readTree), defs)
 
-        if (exactMatch != null) {
-            matchResultRepo.save(MatchResult(
-                id = existingId,
-                line = line,
-                product = exactMatch,
-                matchType = "exact",
-                score = 100,
-                attributeVerdicts = "[]",
-                status = "matched",
-                alternatives = "[]"
-            ))
-            return
+        named(line, attributes, scope)?.let { return namedOutcome(it, scope, requirements) }
+        if (scope.classIds.isEmpty()) return Outcome(null, NOT_FOUND, MatchReason.CLASS_UNCERTAIN)
+
+        val brand = requirements.firstOrNull { it.op == Requirement.BRAND }
+        val pool = filter.pool(scope, requirements)
+        return when {
+            pool.isEmpty() -> Outcome(null, NOT_FOUND, MatchReason.NO_PRODUCT_IN_CLASS)
+            // Never a silent substitute: other makes are shown, each marked as not the make that was asked for.
+            brand != null && !filter.carries(scope, brand.value.txt) ->
+                Outcome(null, NOT_FOUND, MatchReason.BRAND_NOT_CARRIED, nearest(pool, requirements), requirements)
+            else -> {
+                val chosen = rank(RelaxationLadder.climb(pool, requirements))
+                val best = chosen.firstOrNull() ?: return Outcome(null, NOT_FOUND, MatchReason.NO_COMPLIANT_PRODUCT, nearest(pool, requirements), requirements)
+                val others = (chosen.drop(1) + nearest(pool, requirements).filter { c -> chosen.none { it.productId == c.productId } }).take(MAX_ALTERNATIVES)
+                val reason = when {
+                    best.relaxations.isNotEmpty() -> MatchReason.REQUIREMENTS_SET_ASIDE
+                    requirements.isEmpty() -> MatchReason.NOTHING_TO_CHECK
+                    else -> null
+                }
+                Outcome(best, if (reason == null) MATCHED else PARTIAL, reason, others, requirements)
+            }
+        }
+    }
+
+    /** The product the line names outright, by its part number or by its full name. */
+    private fun named(line: TenderLine, attributes: Map<String, Any?>, scope: Scope): Product? {
+        fun offered(products: List<Product>) = products.firstOrNull { it.lifecycle == "active" && it.sellable != false }
+        val name = line.description?.trim()?.takeIf { it.isNotEmpty() }
+        return listOfNotNull(attributes["mpn"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }, name).firstNotNullOfOrNull { text ->
+            offered(productRepo.findBySupplierIdInAndIsStaleAndMpnIgnoreCase(scope.supplierIds.toList(), false, text))
+        } ?: name?.let { offered(productRepo.findBySupplierIdInAndIsStaleAndNameIgnoreCase(scope.supplierIds.toList(), false, it)) }
+    }
+
+    /** Naming a product settles which one, not whether it is what the rest of the line describes. */
+    private fun namedOutcome(product: Product, scope: Scope, requirements: List<Requirement>): Outcome {
+        val own = scope.copy(classIds = listOfNotNull(product.productClass?.id))
+        // Its number was matched already, and a make it is sold under may be written differently.
+        val rest = requirements.filter { it.name != "mpn" }
+        index.refresh(scope.tenantId, scope.supplierIds, own.classIds)
+        val candidate = filter.pool(own, rest).firstOrNull { it.productId == product.id } ?: Candidate(product.id, rest.map { Answer.UNVERIFIABLE })
+        val deviates = Answer.DEVIATION in candidate.answers
+        return Outcome(candidate, if (deviates) PARTIAL else MATCHED, if (deviates) MatchReason.NAMED_PRODUCT_DEVIATES else null, requirements = rest, named = true)
+    }
+
+    private fun rank(candidates: List<Candidate>) = candidates.sortedWith(compareByDescending<Candidate> { it.compliant }.thenBy { it.productId })
+
+    /** The closest products whatever they fail, with every failure listed. For the alternatives panel only. */
+    private fun nearest(pool: List<Candidate>, requirements: List<Requirement>): List<Candidate> = rank(pool)
+        .filter { requirements.isEmpty() || it.compliant * 100 >= requirements.size * RelaxationLadder.MIN_COMPLIANT_PCT }
+        .take(MAX_ALTERNATIVES)
+        .map { c -> c.copy(relaxations = c.answers.mapIndexedNotNull { i, a -> requirements[i].name.takeIf { a != Answer.COMPLIANT } }) }
+
+    // ------------------------------------------------------------------ writing
+
+    private fun save(line: TenderLine, outcome: Outcome) {
+        val shown = listOfNotNull(outcome.best) + outcome.alternatives
+        val products = productRepo.findAllById(shown.map { it.productId }).associateBy { it.id }
+        val offered = index.values(shown.map { it.productId })
+        val prices = productPriceRepo.findAllById(outcome.alternatives.map { it.productId }).associateBy { it.productId }
+
+        fun verdicts(c: Candidate): List<AttributeVerdict> {
+            val stored: Map<String, Any?> = products[c.productId]?.let { mapper.readValue(it.attributes) } ?: emptyMap()
+            return outcome.requirements.mapIndexed { i, r ->
+                val compared = offered[c.productId]?.get(r.name)
+                // The catalog's own spelling, unless what was compared is a correction of it.
+                val value = stored[r.name]?.takeIf { compared == null || IndexValue.of(r.name, it)?.txt == compared } ?: compared
+                AttributeVerdict(r.name, r.stated, value, c.answers[i].name)
+            }
+        }
+        fun score(c: Candidate) = when {
+            outcome.named && Answer.DEVIATION !in c.answers && c === outcome.best -> 100
+            c.answers.isEmpty() -> 0
+            else -> c.compliant * 100 / c.answers.size
         }
 
-        val classId = line.productClass?.id
-        if (classId == null) {
-            matchResultRepo.save(MatchResult(id = existingId, line = line, product = null,
-                matchType = null, score = 0, attributeVerdicts = "[]",
-                status = "not_found", alternatives = "[]"))
-            return
-        }
-
-        val candidates = productRepo.findBySupplierIdInAndIsStaleAndProductClassId(supplierIds, false, classId)
-        val attrDefs = attrDefRepo.findByProductClassId(classId)
-        val lineAttrs: Map<String, Any> = mapper.readValue(line.attributes)
-
-        val scored = candidates.map { product ->
-            scoreCandidate(product, lineAttrs, attrDefs)
-        }.filter { it.score > 0 }.sortedByDescending { it.score }
-
-        val best = scored.firstOrNull()
-        val alternatives = scored.drop(1).filter { it.score >= 40 }.take(5)
-
-        if (best == null) {
-            matchResultRepo.save(MatchResult(id = existingId, line = line, product = null,
-                matchType = "spec", score = 0, attributeVerdicts = "[]",
-                status = "not_found", alternatives = "[]"))
-            return
-        }
-
-        val bestProduct = candidates.first { it.id == best.productId }
-        val status = when {
-            best.score == 100 -> "matched"
-            best.score >= 40  -> "partial"
-            else              -> "not_found"
-        }
-
-        // Fetch prices for all alternatives in one query
-        val altProductIds = alternatives.map { it.productId }
-        val priceMap = productPriceRepo.findAllById(altProductIds).associateBy { it.productId }
-
+        // Upsert: one result per line, so a repeated match replaces the row instead of adding one.
         matchResultRepo.save(MatchResult(
-            id = existingId,
+            id = matchResultRepo.findByLineId(line.id)?.id ?: 0L,
             line = line,
-            product = bestProduct,
-            matchType = "spec",
-            score = best.score,
-            attributeVerdicts = mapper.writeValueAsString(best.verdicts),
-            status = status,
-            alternatives = mapper.writeValueAsString(alternatives.map { alt ->
-                val altProduct = candidates.first { c -> c.id == alt.productId }
-                val altPrice = priceMap[alt.productId]
-                val altAttrs: Map<String, Any> = mapper.readValue(altProduct.attributes)
+            product = outcome.best?.let { products[it.productId] },
+            matchType = outcome.best?.let { if (outcome.named) "exact" else "spec" },
+            score = outcome.best?.let(::score) ?: 0,
+            attributeVerdicts = mapper.writeValueAsString(outcome.best?.let(::verdicts).orEmpty()),
+            status = outcome.status,
+            reason = outcome.reason?.code,
+            relaxations = outcome.best?.relaxations.orEmpty().toTypedArray(),
+            alternatives = mapper.writeValueAsString(outcome.alternatives.mapNotNull { alt ->
+                val product = products[alt.productId] ?: return@mapNotNull null
+                val price = prices[alt.productId]
+                val stored: Map<String, Any?> = mapper.readValue(product.attributes)
                 mapOf(
                     "productId" to alt.productId,
-                    "name" to altProduct.name,
-                    "mpn" to altProduct.mpn,
-                    "score" to alt.score,
-                    "attributeVerdicts" to alt.verdicts,
-                    "price" to altPrice?.price,
-                    "currency" to (altPrice?.currency ?: "JOD"),
-                    "description" to (altAttrs["description"] as? String),
-                    "manualLink" to (altAttrs["manualLink"] as? String),
-                    "supplierName" to altProduct.supplier.name
+                    "name" to product.name,
+                    "mpn" to product.mpn,
+                    "score" to score(alt),
+                    "attributeVerdicts" to verdicts(alt),
+                    "relaxations" to alt.relaxations,
+                    "price" to price?.price,
+                    "currency" to (price?.currency ?: "JOD"),
+                    "description" to (stored["description"] as? String),
+                    "manualLink" to (stored["manualLink"] as? String),
+                    "supplierName" to product.supplier.name
                 )
             })
         ))
     }
 
-    private fun scoreCandidate(
-        product: Product,
-        lineAttrs: Map<String, Any>,
-        attrDefs: List<AttributeDef>
-    ): CandidateScore {
-        val productAttrs: Map<String, Any> = mapper.readValue(product.attributes)
-        val defMap = attrDefs.associateBy { it.name }
-        val verdicts = mutableListOf<AttributeVerdict>()
-
-        // I7: iterate over REQUIRED attributes (lineAttrs), not attrDefs
-        lineAttrs.forEach { (attrName, required) ->
-            val def = defMap[attrName]
-            val offered = productAttrs[attrName]
-
-            val verdict = when {
-                def == null || offered == null -> "UNVERIFIABLE"
-                else -> evalVerdict(def, required, offered)
-            }
-            verdicts.add(AttributeVerdict(attrName, required, offered, verdict))
-        }
-
-        val score = if (verdicts.isEmpty()) 0
-        else (verdicts.count { it.verdict == "COMPLIANT" } * 100 / verdicts.size)
-
-        return CandidateScore(product.id, score, verdicts)
+    private companion object {
+        const val MATCHED = "matched"
+        const val PARTIAL = "partial"
+        const val NOT_FOUND = "not_found"
+        const val MAX_ALTERNATIVES = 5
     }
-
-    /** A number, or the rank of a lettered scale like insulation class, where "at least this" still means something. */
-    private fun rankOrNumber(spec: String, value: Any): Double? =
-        toDoubleOrNull(value) ?: OrderedSpecScales.rank(spec, value)
-
-    // I2/I3: type-safe comparison; returns UNVERIFIABLE when values can't be parsed
-    private fun evalVerdict(def: AttributeDef, required: Any, offered: Any): String {
-        return when (def.matchOp) {
-            "eq" -> when (def.datatype) {
-                "numeric" -> {
-                    val r = toDoubleOrNull(required) ?: return "UNVERIFIABLE"
-                    val o = toDoubleOrNull(offered) ?: return "UNVERIFIABLE"
-                    if (abs(r - o) < 1e-9) "COMPLIANT" else "DEVIATION"
-                }
-                "bool" -> if (required.toString().equals(offered.toString(), ignoreCase = true))
-                    "COMPLIANT" else "DEVIATION"
-                else -> if (required.toString().trim().equals(offered.toString().trim(), ignoreCase = true))
-                    "COMPLIANT" else "DEVIATION"
-            }
-            "gte" -> {
-                val r = rankOrNumber(def.name, required) ?: return "UNVERIFIABLE"
-                val o = rankOrNumber(def.name, offered) ?: return "UNVERIFIABLE"
-                if (o >= r) "COMPLIANT" else "DEVIATION"
-            }
-            "lte" -> {
-                val r = rankOrNumber(def.name, required) ?: return "UNVERIFIABLE"
-                val o = rankOrNumber(def.name, offered) ?: return "UNVERIFIABLE"
-                if (o <= r) "COMPLIANT" else "DEVIATION"
-            }
-            else -> "UNVERIFIABLE"
-        }
-    }
-
-    // Fraction-aware: catalog values such as "13 3/8" compare as 13.375.
-    private fun toDoubleOrNull(v: Any): Double? = SpecNumbers.parse(v)
 }

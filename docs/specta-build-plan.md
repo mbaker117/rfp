@@ -184,7 +184,7 @@ none. Both matter for product search (P3.2) and should be measured before this m
   §4.2 A3 requires that catalogs never leave Specta infrastructure. Wired into the ingest path and verified against a
   running container; see *Docling, measured*. Products imported before this have no anchors until their catalog is
   uploaded again, which reads the model's answers from the chunk cache and so costs nothing.
-- **A reviewed value does not reach the matcher.** Review writes `product_attribute`, and the matcher still reads
+- ~~**A reviewed value does not reach the matcher.**~~ **Fixed with P3.1**: the match index reads both, and a published or reviewed value wins. Review writes `product_attribute`, and the matcher still reads
   `product.attributes`, which the next import overwrites. This was invisible while the table was empty; it belongs
   with P3.1, which moves the matcher onto the attribute rows.
 - ~~The reviewer UI (P1.6)~~ — **done**, together with A1 document storage, which it turned out to require: the crop needs
@@ -257,11 +257,11 @@ Exit: top-3 at target on 100 labeled lines; zero out-of-set IDs.
 
 | # | Deliverable | Spec | Status |
 |---|---|---|---|
-| P3.1 | M1 hard filter compiled to SQL over canonical units, eligible/unverifiable split, relaxation ladder, `safety_critical` never-relax | §6.2 | MISSING — post-hoc `filter { score > 0 }` in Kotlin |
+| P3.1 | M1 hard filter compiled to SQL over canonical units, eligible/unverifiable split, relaxation ladder, `safety_critical` never-relax | §6.2 | **DONE** — `HardFilter` + `RelaxationLadder` over `product_index` (V25). `safety_critical` is decided by name until someone sets it; that list (`SafetyCritical`) needs an engineer's eye |
 | P3.2 | M2 hybrid retrieval: tsvector + pg_trgm ∥ pgvector, RRF(k=60), top-50, family collapse | §6.3 | MISSING — loads every product of the class into memory |
 | P3.3 | M3 rerank + explain: selection-only LLM over a grounded ID set, abstain, schema repair | §6.4 | MISSING; the existing `estimateAcceptance` is the opposite contract and §10 says replace it |
 | P3.4 | M0 class scoping: alias → centroid margins → τ_class → selection-only LLM → crosswalk | §6.1 | PARTIAL — single name lookup |
-| P3.5 | Brand / "or approved equal": principal lock, cross-principal widening, alternates labeling | §6.2 | MISSING |
+| P3.5 | Brand / "or approved equal": principal lock, cross-principal widening, alternates labeling | §6.2 | **DONE** — a mandatory make is kept to, or the line is `brand_not_carried` with labelled alternatives |
 | P3.6 | pgvector in the database image and an embedding choice benchmarked on Arabic | §3, §12.6 | PARTIAL — bge-m3 chosen for classes (see *Embeddings, measured*); codes and Arabic product text still to be measured, and pgvector is missing, also from the local Postgres 18 |
 
 ## P4 — verdicts, confidence, corrections
@@ -273,7 +273,7 @@ Exit: verdict accuracy on labeled attributes; a correction demonstrably changes 
 | P4.1 | §6.8 correction capture: "Remember this?", `learn_scope`, reason codes, alias/rule derivation, conflict check | §6.8 | MISSING — overrides record nothing, so the stated moat accrues at zero |
 | P4.2 | M5 confidence (weighted signals) + calibration + `auto_suggested`/`needs_review`/`NOT_FOUND` routing | §6.7 | MISSING — one integer: share of attrs compliant |
 | P4.3 | Line-level verdict with fail-safe aggregation; `safety_critical`, `required_for_compliance` | §6.5 | MISSING — and the exact name/MPN path skips attribute comparison entirely |
-| P4.4 | `range_contains` and `superset` match ops | §3, §6.5 | MISSING — DB CHECK allows only eq/gte/lte |
+| P4.4 | `range_contains` and `superset` match ops | §3, §6.5 | **DONE** in the filter (V25); no class uses `superset` yet, and nothing in the UI sets it |
 | P4.5 | §6.6 rules engine: predicate DSL, exclude/require/prefer/bundle, scoping, priority, kill switch, audit | §6.6 | MISSING |
 | P4.6 | Review UI for lines | §6.7 | MISSING |
 | P4.7 | Per-attribute deterministic verdicts in pure code | §6.5 | **DONE**, incl. ordered lettered scales (`OrderedSpecScales`) |

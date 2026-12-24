@@ -8,6 +8,7 @@ import com.rfp.service.LlmException
 import com.rfp.service.LlmResponse
 import com.rfp.service.LlmService
 import com.rfp.service.MatchingEngineService
+import com.rfp.service.catalog.ClassMatcher
 import com.rfp.service.embedding.EmbeddingClient
 import io.mockk.every
 import io.mockk.mockk
@@ -29,14 +30,18 @@ class MatchingDbTest(
     @Autowired val users: AppUserRepository, @Autowired val tenders: TenderRepository, @Autowired val lines: TenderLineRepository,
     @Autowired val tenderSuppliers: TenderSupplierRepository, @Autowired val suppliers: SupplierRepository, @Autowired val products: ProductRepository,
     @Autowired val classes: ProductClassRepository, @Autowired val defs: AttributeDefRepository, @Autowired val results: MatchResultRepository,
-    @Autowired val prices: ProductPriceRepository, @Autowired val attributes: ProductAttributeRepository, @Autowired val em: EntityManager, @Autowired val jdbc: JdbcTemplate,
+    @Autowired val prices: ProductPriceRepository, @Autowired val attributes: ProductAttributeRepository, @Autowired val centroids: ClassEmbeddingRepository, @Autowired val aliases: ClassAliasRepository, @Autowired val em: EntityManager, @Autowired val jdbc: JdbcTemplate,
 ) {
     private val json = ObjectMapper()
     private lateinit var supplier: Supplier
     private lateinit var mccb: ProductClass
     private lateinit var tender: Tender
     private val index by lazy { MatchIndex(jdbc) }
-    private val engine by lazy { MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, index, HardFilter(jdbc), ProductRetriever(jdbc, embeddings), Reranker(llm), llm) }
+    private val engine by lazy { MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, index, HardFilter(jdbc), retriever, Reranker(llm), ClassScoper(classes, ClassMatcher(embeddings, centroids, aliases, classes, products, llm), retriever, llm), llm) }
+    private val retriever by lazy { ProductRetriever(jdbc, embeddings) }
+
+    /** The class a model picks from the names it is offered; none by default. */
+    private var classChoice: (List<String>) -> Int? = { null }
 
     /** Answers a rerank prompt; by default it fails, which leaves the order alone. */
     private var model: (String) -> String = { throw LlmException("no model") }
@@ -44,6 +49,7 @@ class MatchingDbTest(
     private val llm = mockk<LlmService> {
         every { withTender(any(), any(), any<() -> Unit>()) } answers { thirdArg<() -> Unit>()() }
         every { rerankProducts(any(), any()) } answers { asked += secondArg<String>(); LlmResponse(model(secondArg()), false) }
+        every { selectClass(any(), any(), any()) } answers { classChoice(thirdArg()) }
     }
 
     /** Off unless a test sets [meaning]. */
@@ -331,6 +337,56 @@ class MatchingDbTest(
         product("only", "poles" to 4)
         assertThat(match("poles" to 4).status).isEqualTo("matched")
         assertThat(asked).isEmpty()
+    }
+
+    // -------------------------------------------------- what kind of product (M0)
+
+    private fun reading(confidence: Double) = """{"class_guess":{"system":"local","code":"x","confidence":$confidence},"attributes":[]}"""
+
+    @Test
+    fun `a line without a class is scoped by a model choosing among the catalog's own classes`() {
+        val right = product("moulded breaker", "poles" to 4)
+        var offered = emptyList<String>()
+        classChoice = { offered = it; it.indexOf(mccb.name) }
+        val result = match("poles" to 4, description = "moulded breaker for a panel", productClass = null)
+        assertThat(result.let { it.product?.id to it.status }).isEqualTo(right.id to "matched")
+        assertThat(offered).contains(mccb.name).hasSizeLessThanOrEqualTo(10)
+    }
+
+    @Test
+    fun `when no class fits, the whole catalog is searched and nothing is called matched`() {
+        val right = product("moulded breaker", "poles" to 4)
+        val result = match("poles" to 4, description = "moulded breaker", productClass = null, contract = null)
+        assertThat(result.product?.id).isEqualTo(right.id)
+        // The name is this one product's, so it counts as named; a looser line does not.
+        val loose = match("poles" to 4, description = "some moulded thing", productClass = null)
+        assertThat(loose.let { Triple(it.product?.id, it.status, it.reason) }).isEqualTo(Triple(right.id, "partial", "class_uncertain"))
+        val nothing = match(description = "some moulded thing", productClass = null)
+        assertThat(nothing.let { Triple(it.product, it.status, it.others().size) }).isEqualTo(Triple(null, "not_found", 1))
+    }
+
+    @Test
+    fun `an unsure reading is put to the model, a sure or reviewed one is not`() {
+        val other = classes.save(ProductClass(name = "Contactor-${UUID.randomUUID()}"))
+        product("moulded breaker", "poles" to 4)
+        val contactor = products.save(Product(supplier = supplier, productClass = other, name = "moulded contactor", source = "upload", attributes = """{"poles":4}"""))
+        var questions = 0
+        classChoice = { questions++; it.indexOf(other.name) }
+
+        assertThat(match("poles" to 4, description = "moulded item", contract = reading(0.9)).product?.name).isEqualTo("moulded breaker")
+        assertThat(questions).isZero()
+        val unsure = match("poles" to 4, description = "moulded contactor item", contract = reading(0.4))
+        assertThat(questions).isEqualTo(1)
+        assertThat(unsure.product?.id).isEqualTo(contactor.id)
+    }
+
+    @Test
+    fun `a name a person confirmed decides without a model, a machine's does not`() {
+        val right = product("NSX", "poles" to 4)
+        aliases.save(ClassAlias(alias = "power switch", classId = mccb.id, source = ClassAlias.Source.HUMAN, confidence = 1f))
+        aliases.save(ClassAlias(alias = "blue thing", classId = mccb.id, supplierId = supplier.id, source = ClassAlias.Source.SELECTED, confidence = 0.9f))
+        assertThat(match("poles" to 4, description = "Power-switch, 4 poles", productClass = null).let { it.product?.id to it.status }).isEqualTo(right.id to "matched")
+        assertThat(match("poles" to 4, description = "a blue thing", productClass = null).reason).isEqualTo("class_uncertain")
     }
 
     // -------------------------------------------------------------------- the index

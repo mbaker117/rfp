@@ -14,7 +14,13 @@ data class Candidate(val productId: Long, val answers: List<Answer>, val relaxat
 }
 
 /** Where to look: the suppliers chosen for the tender and the classes the line was scoped to. */
-data class Scope(val tenantId: UUID, val supplierIds: Collection<Long>, val classIds: Collection<Long>)
+data class Scope(
+    val tenantId: UUID,
+    val supplierIds: Collection<Long>,
+    val classIds: Collection<Long>,
+    /** Set when no class is known: the products found by text, whatever their class. */
+    val productIds: Collection<Long>? = null,
+)
 
 /**
  * M1 of §6.2: the line's requirements compiled into one SQL statement over the match index. Postgres does the
@@ -27,16 +33,16 @@ data class Scope(val tenantId: UUID, val supplierIds: Collection<Long>, val clas
 open class HardFilter(private val jdbc: JdbcTemplate) {
 
     open fun pool(scope: Scope, requirements: List<Requirement>): List<Candidate> {
-        if (scope.supplierIds.isEmpty() || scope.classIds.isEmpty()) return emptyList()
+        if (scope.supplierIds.isEmpty() || (scope.productIds ?: scope.classIds).isEmpty()) return emptyList()
         val selectArgs = mutableListOf<Any>()
         val answers = requirements.mapIndexed { i, r -> "${answer("v$i", r, selectArgs)} AS a$i" }
         val joins = requirements.indices.joinToString("\n") { "LEFT JOIN product_index_value v$it ON v$it.product_id = p.id AND v$it.name = ?" }
         val sql = """SELECT p.id${answers.joinToString("") { ", $it" }}
             FROM product p JOIN product_index i ON i.product_id = p.id
             $joins
-            WHERE p.tenant_id = ? AND p.supplier_id = ANY (?) AND p.class_id = ANY (?) AND $OFFERED
+            WHERE p.tenant_id = ? AND p.supplier_id = ANY (?) AND ${if (scope.productIds != null) "p.id" else "p.class_id"} = ANY (?) AND $OFFERED
             ORDER BY p.id"""
-        val args = selectArgs + requirements.map { it.name } + listOf(scope.tenantId, scope.supplierIds.toTypedArray(), scope.classIds.toTypedArray())
+        val args = selectArgs + requirements.map { it.name } + listOf(scope.tenantId, scope.supplierIds.toTypedArray(), (scope.productIds ?: scope.classIds).toTypedArray())
         return jdbc.query(sql, { rs, _ ->
             Candidate(rs.getLong(1), requirements.indices.map { ANSWERS.getValue(rs.getString(it + 2)) })
         }, *args.toTypedArray())

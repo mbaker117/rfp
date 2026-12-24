@@ -55,6 +55,7 @@ open class MatchingEngineService(
     private val filter: HardFilter,
     private val retriever: ProductRetriever,
     private val reranker: Reranker,
+    private val scoper: ClassScoper,
     private val llmService: LlmService,
 ) {
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
@@ -83,10 +84,11 @@ open class MatchingEngineService(
         matchLines(tenderRepo.findById(tenderId).orElseThrow(), lines, tenderSupplierRepo.findSupplierIdsByTenderId(tenderId))
 
     private fun matchLines(tender: Tender, lines: List<TenderLine>, supplierIds: List<Long>) {
-        index.refresh(tender.tenantId, supplierIds, lines.mapNotNull { it.productClass?.id }.distinct())
+        // Any line without a trusted class may be looked for in the whole catalog, so all of it has to be current.
+        index.refresh(tender.tenantId, supplierIds, null)
         // Tagged with the tender, so that its budget covers matching as well as reading (§5.3).
         llmService.withTender(tender.id, tender.budgetUsd) {
-            val outcomes = lines.map { it to outcomeFor(it, Scope(tender.tenantId, supplierIds, listOfNotNull(it.productClass?.id))) }
+            val outcomes = lines.map { it to outcomeFor(it, Scope(tender.tenantId, supplierIds, emptyList())) }
             val orders = reranker.rerank(outcomes.mapNotNull { (line, outcome) -> cards(line, outcome) })
             outcomes.forEach { (line, outcome) -> save(line, reordered(outcome, orders[line.id])) }
         }
@@ -133,13 +135,30 @@ open class MatchingEngineService(
         val rerankFailed: Boolean = false,
     )
 
-    private fun outcomeFor(line: TenderLine, scope: Scope): Outcome {
-        val defs = line.productClass?.let { attrDefRepo.findByProductClassId(it.id) }.orEmpty().associateBy { it.name }
+    private fun outcomeFor(line: TenderLine, everything: Scope): Outcome {
         val attributes: Map<String, Any?> = mapper.readValue(line.attributes)
-        val requirements = Requirement.of(attributes, line.extracted?.let(mapper::readTree), defs)
+        val contract = line.extracted?.let(mapper::readTree)
+        fun requirements(classIds: Collection<Long>): List<Requirement> {
+            // The first class is the one that was chosen, so its definitions win where two classes share a name.
+            val defs = classIds.reversed().flatMap { attrDefRepo.findByProductClassId(it) }.associateBy { it.name }
+            return Requirement.of(attributes, contract, defs)
+        }
 
-        named(line, attributes, scope)?.let { return namedOutcome(it, scope, requirements) }
-        if (scope.classIds.isEmpty()) return Outcome(null, NOT_FOUND, MatchReason.CLASS_UNCERTAIN)
+        named(line, attributes, everything)?.let { return namedOutcome(it, everything, requirements(listOfNotNull(it.productClass?.id))) }
+        val text = searchText(line)
+        val classes = scoper.scope(everything.tenantId, everything.supplierIds.toList(), line, text, attributes.keys)
+        val scope = everything.copy(classIds = classes.classIds,
+            productIds = if (classes.classIds.isEmpty()) retriever.search(everything.tenantId, everything.supplierIds, text) else null)
+        val outcome = choose(line, scope, requirements(classes.classIds))
+        // Without a class nobody has checked that this is even the right kind of thing, so it is not called matched.
+        return if (classes.certain) outcome
+        // And with nothing to check either, the nearest text is a suggestion and not an answer.
+        else if (outcome.requirements.isEmpty()) Outcome(null, NOT_FOUND, MatchReason.CLASS_UNCERTAIN,
+            (listOfNotNull(outcome.best) + outcome.alternatives).take(MAX_ALTERNATIVES))
+        else outcome.copy(status = if (outcome.best == null) NOT_FOUND else PARTIAL, reason = MatchReason.CLASS_UNCERTAIN)
+    }
+
+    private fun choose(line: TenderLine, scope: Scope, requirements: List<Requirement>): Outcome {
 
         val brand = requirements.firstOrNull { it.op == Requirement.BRAND }
         val pool = filter.pool(scope, requirements)

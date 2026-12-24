@@ -81,12 +81,12 @@ Exit: §4.4 acceptance criteria met on the pilot principal (≥95% classified, �
 |---|---|---|---|
 | P1.1 | `product_attribute` with per-value provenance, `source_anchor`, `value_canonical`, `confidence`, precedence merge | §3, rule 4 | **DONE** — V16 tenancy (`@TenantId` on every scoped entity), V17 `product_attribute` with DB-enforced invariants, `AttributeMerge` precedence. RLS deferred, see Product decisions |
 | P1.2 | Source tiers T0 (distributor file defines the SKU universe), T1/T2 (BMEcat/FAB-DIS/Icecat), decoder packs with ≥30-case suites | §4.1 | **PARTIAL** — T0 price-list parser, T1 BMEcat-ETIM mapper (XXE-hardened, unknown ETIM codes staged not guessed), T2 decoder engine with the Schneider ComPacT NSX pack (39 cases, suite enforced at load). FAB-DIS, Icecat and GUDID mappers are not written; no real T0 file has been loaded |
-| P1.3 | A2 triage (text coverage, table density, language, rotation → route) | §4.2 | MISSING |
+| P1.3 | A2 triage (text coverage, table density, language, rotation → route) | §4.2 | **DONE** — `DocumentTriage`, deterministic. A page with no text is routed by whether it carries an *image*: a scan needs vision, a blank page needs nothing, and character count alone cannot tell them apart |
 | P1.4 | A3 T3 parse with cell anchors and header schema induction | §4.2 | MISSING — PDFBox text strip only |
 | P1.5 | A6 deterministic validators (plausibility bounds, required-attribute completeness, MPN format, cross-field consistency, anchor presence) | §4.2 | **DONE** — `CatalogValidator`, no LLM (§8.1 code-only row). Several tests pin down what must *not* be flagged, since "the reviewer touches only flagged records" fails equally in both directions |
 | P1.6 | A7 review queue + reviewer UI with rendered source crop | §4.2 | MISSING — everything publishes unreviewed |
 | P1.7 | A8 publish: precedence merge, version increment, index refresh | §4.2 | MISSING |
-| P1.8 | A5 classify by alias → embedding centroid → selection-only LLM over top-10 | §4.2, §8.1 | WRONG MECHANISM — the extraction LLM free-texts the class name, which §8.1 forbids |
+| P1.8 | A5 classify by alias → embedding centroid → selection-only LLM over top-10 | §4.2, §8.1 | **PARTIAL — doctrine violation repaired** — `ClassResolver`: alias → lexical shortlist → selection-only `LlmService.selectClass`, which returns an *index* into a given list and is rejected in code if out of range (rule 3 applied to classes). The embedding-centroid rung needs pgvector and an embedding model and is still missing; lexical ranking stands in for it |
 | P1.9 | A4 completion: Arabic-Indic digits, range parsing (`63–100 A` → num/num_hi), locale decimals | §4.2 | **DONE** — `ValueNormalizer`: Arabic-Indic and Extended digits, U+066B/U+066C separators, ranges with comparator (`min. 25 kA` is `gte`, not `eq`), decimal style by document locale, dual ratings refused |
 | P1.10 | §4.4 acceptance measurement and per-principal gating | §4.4 | MISSING |
 

@@ -178,6 +178,14 @@ FAB-DIS, Icecat and GUDID mappers are not written. T3/T4/T5 are the existing LLM
 
 Note what is deliberately *not* flagged: an attribute with no `attribute_def` is a schema gap that `AttributeSchemaService` closes after an import, and flagging it would send every newly seen spec to review and destroy §4.2's "the reviewer touches only flagged records" economics.
 
+**A2 triage and A5 classification** (`DocumentTriage`, `ClassResolver`) are also code-only.
+
+`DocumentTriage` decides per page whether a text parser can read it (T3) or a vision model is needed (T4). The subtle part: **a page with no text is routed by whether it carries an image**. A scanned catalog page and a blank separator both have zero characters and need opposite treatment — routing a scan to "skip" loses a page of products silently, and routing every page to vision because some are scans is the easiest way to make ingest uneconomic.
+
+`ClassResolver` repairs a doctrine violation. §8.1's NEVER column for classification reads *"free-text class generation"*, and the extraction prompt was asking a model to name the class — which is how a catalog acquires "AC Motor", "Motor, AC" and "A.C. Motors" as three classes that cannot be matched against each other. The replacement is alias lookup → lexical shortlist → `LlmService.selectClass`, which hands the model a **numbered list** and accepts only an index into it; out of range is an abstention, and `ClassResolver` rejects an id outside the shortlist a second time. That is §0 rule 3's structural guarantee applied to classes: hallucinating one becomes impossible rather than discouraged, and abstention is a correct answer that sends the record to review.
+
+The embedding-centroid rung §4.2 A5 specifies is **missing** — it needs pgvector and an embedding model — so lexical ranking stands in for it. The doctrine violation was the free-texting, not the ranking quality, so the mechanism is right from today and the ranking improves when embeddings land.
+
 ### Evaluation harness (`com.rfp.harness`, `/fixtures`, `/contracts`)
 
 The spec makes the harness central — §10: *phases are gated by harness numbers, not vibes* — so it is production code, not a test utility, and runs on every build.

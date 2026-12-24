@@ -15,6 +15,24 @@ services:
       timeout: 5s
       retries: 10
 
+  # Self-hosted Docling (spec §4.2 A3). Self-hosted is the requirement, not a preference: a catalog sent to a
+  # third-party parsing cloud breaches the data-handling terms whatever the parse quality. There is no hosted
+  # default anywhere in the code, so a missing rfp.docling.base-url reaches nothing rather than quietly reaching
+  # someone else's service.
+  docling:
+    image: ghcr.io/docling-project/docling-serve:latest
+    environment:
+      DOCLING_SERVE_ENABLE_UI: "false"
+    ports:
+      - "5001:5001"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:5001/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      # Docling loads its table-structure models on first start, which takes minutes on a cold image.
+      start_period: 180s
+
   backend:
     build: ./backend
     ports:

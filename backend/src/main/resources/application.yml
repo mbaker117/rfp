@@ -98,6 +98,16 @@ rfp:
     throttle-ms: 2000
     refresh-days: 7
     adaptive-enabled: true    # which crawler, when rfp.crawler.enabled is true; false = the legacy inline Playwright scrape
+  docling:
+    # Self-hosted Docling for T3 table parsing (§4.2 A3). Blank = unavailable, and deliberately so: there is no
+    # hosted fallback, because a catalog must never leave Specta infrastructure. docker-compose runs it on 5001.
+    base-url: ${RFP_DOCLING_BASE_URL:}
+    # A 200-page catalog takes minutes; the read timeout covers a whole document.
+    timeout-seconds: ${RFP_DOCLING_TIMEOUT_SECONDS:300}
+  documents:
+    # Where registered source files are kept (§4.2 A1). The reviewer's source crop is rendered from these, so
+    # losing the directory means losing every anchor's evidence, not just some cache.
+    dir: ${RFP_DOCUMENTS_DIR:./documents}
   tenancy:
     # Strict makes a Hibernate session with no tenant an error instead of a fallback to the default tenant.
     # Off while this deployment has one tenant (the fallback is then a no-op); it MUST be on before a second

@@ -283,7 +283,7 @@ open class CatalogIngestService(
         createdIds: MutableSet<Long> = mutableSetOf()
     ): List<Long> =
         parsed.map { p ->
-            val (productClass, classConfidence) = resolveOrCreateClass(p.className, parsed.filter { it.className == p.className })
+            val (productClass, classConfidence) = resolveOrCreateClass(supplier.id, p.className, parsed.filter { it.className == p.className })
             touchedClassIds += productClass.id
 
             val defs = attrDefRepo.findByProductClassId(productClass.id)
@@ -341,9 +341,9 @@ open class CatalogIngestService(
      * The class of that name, else the class it is another name for (§4.2 A5), else a new one. The confidence is null
      * for a new class: nothing has judged yet whether the catalog needed it.
      */
-    private fun resolveOrCreateClass(className: String, products: List<ParsedProduct>): Pair<ProductClass, Float?> {
+    private fun resolveOrCreateClass(supplierId: Long, className: String, products: List<ParsedProduct>): Pair<ProductClass, Float?> {
         productClassRepo.findByNameIgnoreCase(className)?.let { return it to 1.0f }
-        classMatcher?.match(className, products.map { it.name }.distinct(), products.flatMap { it.attributes.keys }.distinct())
+        classMatcher?.match(supplierId, className, products.map { it.name }.distinct(), products.flatMap { it.attributes.keys }.distinct())
             ?.let { return it.productClass to it.confidence }
         val definition = llmService.defineClass(className, products.take(5).map { it.name + " " + it.attributes.toString() })
         val productClass = productClassRepo.save(ProductClass(name = definition.className, autoCreated = true))

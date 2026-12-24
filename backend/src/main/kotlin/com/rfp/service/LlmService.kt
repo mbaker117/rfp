@@ -664,6 +664,9 @@ class LlmService(
      */
     fun readTenderWindow(system: String, user: String): LlmResponse = route("parse_tender_lines", llmClient, system, user)
 
+    /** The models a tender window may be answered by, for its cache key (§8.2). */
+    fun tenderModels(): String = router.modelsFor("parse_tender_lines", llmClient)
+
     // Task 4: estimate procurement acceptance probability for a matched product
     fun estimateAcceptance(
         lineDescription: String,

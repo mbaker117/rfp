@@ -2,13 +2,14 @@ package com.rfp.service.tender
 
 import com.rfp.service.LlmResponse
 import com.rfp.service.catalog.ValueNormalizer
+import com.rfp.service.llm.BudgetExceededException
 import com.rfp.service.tender.ReviewReason.*
 import org.slf4j.LoggerFactory
 
 /** Something about the document, rather than one line, that a person should know. */
 data class ExtractionIssue(val kind: Kind, val message: String, val rows: List<Int> = emptyList(), val pages: List<Int> = emptyList()) {
     enum class Kind {
-        PAGE_UNREAD, NUMBERING_GAP, NUMBER_REPEATED, COUNT_MISMATCH, INJECTION_ATTEMPT, ROWS_UNREAD;
+        PAGE_UNREAD, NUMBERING_GAP, NUMBER_REPEATED, COUNT_MISMATCH, INJECTION_ATTEMPT, BUDGET_EXHAUSTED;
         val code: String get() = name.lowercase()
     }
 }
@@ -90,6 +91,21 @@ class TenderInterpreter(
             return rows.filter { it.id !in gone }
         }
 
+        /**
+         * The budget ran out (§5.3): what was read is kept, and each unread item becomes a flagged line, so that the
+         * proposal shows it as open rather than leaving it out.
+         */
+        fun stopEarly(open: List<SourceRow>, cause: BudgetExceededException) {
+            val done = lines.flatMap { it.rows }.map { it.id }.toSet() + skipped.map { it.row.id }
+            val unread = open.filter { it.id !in done }
+            unread.filter { it.itemNo != null }.forEach { fallback(it, ROW_UNACCOUNTED) }
+            issues += ExtractionIssue(
+                ExtractionIssue.Kind.BUDGET_EXHAUSTED,
+                "The budget of \$${cause.budgetUsd} for this tender ran out. ${unread.size} rows were not interpreted; the items among them are listed as printed.",
+                unread.map { it.id },
+            )
+        }
+
         /** A line made by code alone: the printed text, the quantity from its column, and a flag. */
         fun fallback(row: SourceRow, reason: ReviewReason) {
             val bare = AnswerLine(listOf(row.id), null, null, null, null, null, emptyList(), null, null, emptyList(), emptyList(), null, false, emptyList())
@@ -101,7 +117,14 @@ class TenderInterpreter(
         val run = Run(structure, reader)
         val open = structure.open
         val windows = windows(open)
-        windows.forEach { range -> run.window(open.subList(range.first, range.last + 1), open.subList(maxOf(0, range.first - CONTEXT_ROWS), range.first)) }
+        for (range in windows) {
+            try {
+                run.window(open.subList(range.first, range.last + 1), open.subList(maxOf(0, range.first - CONTEXT_ROWS), range.first))
+            } catch (e: BudgetExceededException) {
+                run.stopEarly(open, e)
+                break
+            }
+        }
 
         if (structure.visionPages.isNotEmpty()) {
             run.issues += ExtractionIssue(ExtractionIssue.Kind.PAGE_UNREAD, "No readable text on page(s) ${structure.visionPages.joinToString()}; any items there are missing", pages = structure.visionPages)

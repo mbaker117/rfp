@@ -24,9 +24,14 @@ class TenderExtractionServiceTest {
     private val structureParser = mockk<TenderStructureParser>()
     private val matchingService = mockk<MatchingEngineService>(relaxed = true)
     private val documentStore = mockk<DocumentStore>()
+    private val llmCallRepo = mockk<LlmCallRepository> {
+        every { totalCostForTender(any()) } returns java.math.BigDecimal("0.0412")
+        every { countUnpricedForTender(any()) } returns 0
+    }
 
     private val service = TenderExtractionService(
         tenderRepo, tenderLineRepo, mockk(), mockk(), productClassRepo, attrDefRepo, llmService, structureParser, matchingService, documentStore,
+        windowReader = { system, user -> llmService.readTenderWindow(system, user) }, llmCallRepo = llmCallRepo,
     )
 
     private val tender = Tender(id = 1L, userId = 1L, filename = "boq.xlsx", fileType = "xlsx")
@@ -71,7 +76,7 @@ class TenderExtractionServiceTest {
         assertThat(savedLines[0].sourceAnchor).isEqualTo("""{"sheet":"S","cell":"A1"}""")
         assertThat(savedLines[0].needsReview).isFalse()
         assertThat(savedTenders.last().documentId).isEqualTo(77L)
-        assertThat(savedTenders.last().extractionReport).contains("\"issues\":[]")
+        assertThat(savedTenders.last().extractionReport).contains("\"issues\":[]", "\"cost_usd\":0.0412")
         verify { matchingService.matchAsync(1L) }
     }
 

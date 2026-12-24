@@ -26,6 +26,8 @@ open class TenderExtractionService(
     private val structureParser: TenderStructureParser,
     private val matchingService: MatchingEngineService,
     private val documentStore: DocumentStore,
+    private val windowReader: WindowReader,
+    private val llmCallRepo: LlmCallRepository,
     private val schemaService: AttributeSchemaService? = null,
     @Value("\${rfp.tender.chunk-chars:12000}") private val windowChars: Int = 12_000,
     @Value("\${rfp.tender.window-rows:40}") private val windowRows: Int = 40,
@@ -47,7 +49,7 @@ open class TenderExtractionService(
             val structure = structureParser.parse(bytes, fileType)
             // Tag the calls so llm_call rolls up to cost per tender (§8.2).
             val extraction = llmService.withTender(tenderId, tender.budgetUsd) { runExtraction(tender, structure) }
-            tenderRepo.save(tender.copy(extractionReport = mapper.writeValueAsString(report(extraction))))
+            tenderRepo.save(tender.copy(extractionReport = mapper.writeValueAsString(report(tender, extraction))))
             matchingService.matchAsync(tenderId)
         } catch (e: Exception) {
             tenderRepo.save(tender.copy(status = "failed", extractionReport = mapper.writeValueAsString(mapOf("error" to (e.message ?: e.javaClass.simpleName)))))
@@ -61,7 +63,7 @@ open class TenderExtractionService(
             KnownClass(pc.name, attrDefRepo.findByProductClassId(pc.id).map { KnownAttribute(it.name, it.datatype, it.canonicalUnit, it.plausibleMin, it.plausibleMax) })
         }
         val extraction = TenderInterpreter(known, windowRows, windowChars, confidenceFloor)
-            .interpret(structure) { system, user -> llmService.readTenderWindow(system, user) }
+            .interpret(structure, windowReader)
         log.info(
             "Tender {}: {} rows, {} lines ({} for review), {} skipped, {} issue(s), {} call(s)", tender.id, structure.rows.size,
             extraction.lines.size, extraction.lines.count { it.needsReview }, extraction.skipped.size, extraction.issues.size, extraction.calls,
@@ -97,7 +99,11 @@ open class TenderExtractionService(
         )
     }
 
-    private fun report(extraction: TenderExtraction): Map<String, Any> = mapOf(
+    private fun report(tender: Tender, extraction: TenderExtraction): Map<String, Any?> = mapOf(
+        // What this tender has cost so far. Calls to a model with no configured price are counted, not guessed at.
+        "cost_usd" to llmCallRepo.totalCostForTender(tender.id),
+        "unpriced_calls" to llmCallRepo.countUnpricedForTender(tender.id),
+        "budget_usd" to tender.budgetUsd,
         "windows" to extraction.windows,
         "calls" to extraction.calls,
         "issues" to extraction.issues.map { mapOf("kind" to it.kind.code, "message" to it.message, "pages" to it.pages) },

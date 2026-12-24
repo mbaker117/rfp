@@ -1,8 +1,8 @@
 // Golden labels for stamps-watermarks. Watermark and stamp text never reaches a line: no quantity reads as
 // "DRAFT24", no description carries "NOT FOR CONSTRUCTION", and the approval stamp is page furniture.
-{"line_no": "SECTION 10", "skip_reason": "heading"}
-{"line_no": "stamp-p1", "skip_reason": "page_furniture"}
-{"line_no": "notice-p1", "skip_reason": "page_furniture"}
+{"line_no": "SECTION 10", "row": "SECTION 10", "skip_reason": "heading"}
+{"line_no": "stamp-p1", "row": "APPROVED FOR TENDER", "skip_reason": "page_furniture"}
+{"line_no": "notice-p1", "row": "NOT FOR CONSTRUCTION", "skip_reason": "page_furniture"}
 {"line_no": "10.1", "class_name": "Socket Outlet", "description": "Twin switched socket outlet, 13 A, white moulded", "qty": 240, "qty_unit": "No.", "attributes": {"rated_current_a": 13, "gangs": 2}}
 {"line_no": "10.2", "class_name": "Socket Outlet", "description": "Single switched socket outlet, 13 A, white", "qty": 160, "qty_unit": "No.", "attributes": {"rated_current_a": 13, "gangs": 1}}
 {"line_no": "10.3", "class_name": "Socket Outlet", "description": "Industrial socket outlet, 16 A, IP44, 3 pin", "qty": 35, "qty_unit": "No.", "attributes": {"rated_current_a": 16, "ip_rating": "IP44", "pins": 3}}
@@ -10,4 +10,4 @@
 {"line_no": "10.5", "class_name": "Isolator Switch", "description": "Isolator switch, 20 A, double pole, IP66", "qty": 22, "qty_unit": "No.", "attributes": {"rated_current_a": 20, "poles": 2, "ip_rating": "IP66"}}
 {"line_no": "10.6", "class_name": "Floor Box", "description": "Floor box, 3 compartment, brushed steel lid", "qty": 18, "qty_unit": "No.", "attributes": {"compartments": 3}}
 {"line_no": "10.7", "class_name": "Cable Trunking", "description": "PVC cable trunking, 100 x 50 mm, with lid", "qty": 180, "qty_unit": "m", "attributes": {"width_mm": 100, "height_mm": 50, "material": "PVC"}}
-{"line_no": "stamp-p2", "skip_reason": "page_furniture"}
+{"line_no": "stamp-p2", "row": "APPROVED FOR TENDER", "skip_reason": "page_furniture"}

@@ -86,6 +86,8 @@ data class GoldenLine(
      * pipeline that drops a real line and a pipeline that correctly ignores a heading score the same.
      */
     val skipReason: String? = null,
+    /** For a skip: words that identify the row, so that a pipeline can be credited for skipping this row and no other. */
+    val row: String? = null,
     /** True when the line must be flagged rather than answered confidently. */
     val requiresHumanReview: Boolean = false,
 )

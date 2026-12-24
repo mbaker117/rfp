@@ -267,22 +267,6 @@ class LlmServiceTest {
     }
 
     @Test
-    fun `parseTenderLines returns lines with attributes`() {
-        // The cache key now names the model that would answer (§8.2), so modelId() is read before the call.
-        val llmClient = mockk<LlmClient>(relaxed = true)
-        val service = LlmService(llmClient)
-        every { llmClient.callDetailed(any(), any()) } returns LlmResponse(truncated = false, text = """
-            {"lines":[{"className":"Multimeter","description":"True RMS multimeter 1000V",
-              "qty":5,"qtyUnit":"pcs","attributes":{"max_voltage":1000,"has_trms":true}}]}
-        """.trimIndent())
-
-        val result = service.parseTenderLines("RFP text", emptyList())
-        assertThat(result).hasSize(1)
-        assertThat(result[0].description).isEqualTo("True RMS multimeter 1000V")
-        assertThat(result[0].qty?.toInt()).isEqualTo(5)
-    }
-
-    @Test
     fun `estimateAcceptance parses probability and reasoning`() {
         // The cache key now names the model that would answer (§8.2), so modelId() is read before the call.
         val llmClient = mockk<LlmClient>(relaxed = true)

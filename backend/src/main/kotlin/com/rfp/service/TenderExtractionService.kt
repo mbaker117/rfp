@@ -3,11 +3,17 @@ package com.rfp.service
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.rfp.domain.*
 import com.rfp.repository.*
+import com.rfp.service.catalog.DocumentStore
+import com.rfp.service.tender.*
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.scheduling.annotation.Async
 import org.springframework.stereotype.Service
 
+/**
+ * Runs a tender through §5.1: keep the file, read its structure (E1-E2), interpret and check the rows (E3-E4), save
+ * the lines, and hand over to matching. The rules live in [com.rfp.service.tender]; this class is the wiring.
+ */
 @Service
 open class TenderExtractionService(
     private val tenderRepo: TenderRepository,
@@ -17,77 +23,84 @@ open class TenderExtractionService(
     private val productClassRepo: ProductClassRepository,
     private val attrDefRepo: AttributeDefRepository,
     private val llmService: LlmService,
-    private val unitService: UnitNormalizationService,
-    private val docParser: DocumentParsingService,
+    private val structureParser: TenderStructureParser,
     private val matchingService: MatchingEngineService,
+    private val documentStore: DocumentStore,
     private val schemaService: AttributeSchemaService? = null,
-    /** Characters of tender text per extraction call; pages are kept whole, as in catalog ingest. */
-    @Value("\${rfp.tender.chunk-chars:12000}") private val chunkChars: Int = 12_000
+    @Value("\${rfp.tender.chunk-chars:12000}") private val windowChars: Int = 12_000,
+    @Value("\${rfp.tender.window-rows:40}") private val windowRows: Int = 40,
+    @Value("\${rfp.tender.confidence-floor:0.7}") private val confidenceFloor: Double = LineValidator.DEFAULT_CONFIDENCE_FLOOR,
 ) {
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
     private val log = LoggerFactory.getLogger(javaClass)
 
     @Async("taskExecutor")
     open fun extract(tenderId: Long, bytes: ByteArray, fileType: String, supplierIds: List<Long>) {
-        val tender = tenderRepo.findById(tenderId).orElseThrow()
-        tenderRepo.save(tender.copy(status = "extracting"))
-
+        var tender = tenderRepo.save(tenderRepo.findById(tenderId).orElseThrow().copy(status = "extracting"))
         supplierIds.forEach { sid ->
-            tenderSupplierRepo.save(TenderSupplier(
-                id = TenderSupplierId(tenderId, sid),
-                tender = tender,
-                supplier = supplierRepo.getReferenceById(sid)
-            ))
+            tenderSupplierRepo.save(TenderSupplier(id = TenderSupplierId(tenderId, sid), tender = tender, supplier = supplierRepo.getReferenceById(sid)))
         }
 
         try {
-            val rawText = docParser.extractText(bytes, fileType)
+            val (document, _) = documentStore.register(bytes, tender.filename, Document.Kind.TENDER)
+            tender = tenderRepo.save(tender.copy(documentId = document.id))
+            val structure = structureParser.parse(bytes, fileType)
             // Tag the calls so llm_call rolls up to cost per tender (§8.2).
-            llmService.withTender(tenderId, tender.budgetUsd) { runExtraction(tender, rawText) }
-            // C6: chain extraction → matching automatically
+            val extraction = llmService.withTender(tenderId, tender.budgetUsd) { runExtraction(tender, structure) }
+            tenderRepo.save(tender.copy(extractionReport = mapper.writeValueAsString(report(extraction))))
             matchingService.matchAsync(tenderId)
         } catch (e: Exception) {
-            tenderRepo.save(tender.copy(status = "failed"))
+            tenderRepo.save(tender.copy(status = "failed", extractionReport = mapper.writeValueAsString(mapOf("error" to (e.message ?: e.javaClass.simpleName)))))
             throw e
         }
     }
 
-    /**
-     * Reads the whole document, a window at a time. A tender is the one input where losing a line is the worst
-     * possible failure — the line is simply absent from the proposal — so the text is split the way catalog
-     * pages are (whole pages, packed to [chunkChars]) and every window is extracted. A window that fails fails
-     * the extraction: a loud failure beats a quietly short tender.
-     */
-    fun runExtraction(tender: Tender, rawText: String) {
-        val allClasses = productClassRepo.findAll()
-        val knownClasses = allClasses.map { pc ->
-            com.rfp.dto.ClassSchema(pc.name, attrDefRepo.findByProductClassId(pc.id).map {
-                com.rfp.dto.AttrSchema(it.name, it.datatype, it.canonicalUnit)
-            })
+    fun runExtraction(tender: Tender, structure: TenderStructure): TenderExtraction {
+        val classes = productClassRepo.findAll()
+        val known = classes.map { pc ->
+            KnownClass(pc.name, attrDefRepo.findByProductClassId(pc.id).map { KnownAttribute(it.name, it.datatype, it.canonicalUnit, it.plausibleMin, it.plausibleMax) })
         }
+        val extraction = TenderInterpreter(known, windowRows, windowChars, confidenceFloor)
+            .interpret(structure) { system, user -> llmService.readTenderWindow(system, user) }
+        log.info(
+            "Tender {}: {} rows, {} lines ({} for review), {} skipped, {} issue(s), {} call(s)", tender.id, structure.rows.size,
+            extraction.lines.size, extraction.lines.count { it.needsReview }, extraction.skipped.size, extraction.issues.size, extraction.calls,
+        )
 
-        val windows = CatalogChunker.chunk(rawText, chunkChars)
-        if (windows.size > 1) log.info("Tender {} spans {} window(s) of up to {} characters", tender.id, windows.size, chunkChars)
-        val lines = windows.flatMap { window -> llmService.parseTenderLines(window, knownClasses) }
-        lines.forEachIndexed { idx, line ->
-            val productClass = productClassRepo.findByNameIgnoreCase(line.className)
-            val defs = productClass?.let { attrDefRepo.findByProductClassId(it.id) } ?: emptyList()
-            // Duplicate spec names were merged per class: use the canonical names products are stored under.
-            val requiredAttrs = productClass?.let { schemaService?.canonicalize(it.id, line.attributes) } ?: line.attributes
-            val normalizedAttrs = unitService.normalizeAttributes(requiredAttrs, defs)
-            val attrsJson = mapper.writeValueAsString(normalizedAttrs)
-
-            tenderLineRepo.save(TenderLine(
-                tender = tender,
-                lineNo = (idx + 1).toString(),
-                rawText = line.description,
-                description = line.description,
-                qty = line.qty,
-                qtyUnit = line.qtyUnit,
-                productClass = productClass,
-                attributes = attrsJson,
-                status = if (productClass == null) "unclassified" else "extracted"
-            ))
-        }
+        val classByName = classes.associateBy { it.name }
+        extraction.lines.forEachIndexed { index, line -> tenderLineRepo.save(entity(tender, line, classByName[line.className], index)) }
+        return extraction
     }
+
+    private fun entity(tender: Tender, line: TenderLineDraft, productClass: ProductClass?, index: Int): TenderLine {
+        // A make the tender insists on is a requirement like any other. One it allows a substitute for is not, and
+        // comparing it would mark every substitute as a deviation.
+        val mandatoryBrand = line.brands.singleOrNull()?.takeIf { it.equalAllowed == false }?.let { mapOf("brand" to it.brand) } ?: emptyMap()
+        val required = line.canonical + mandatoryBrand
+        // Duplicate spec names were merged per class: use the canonical names products are stored under.
+        val attributes = productClass?.let { schemaService?.canonicalize(it.id, required) } ?: required
+        return TenderLine(
+            tender = tender,
+            lineNo = line.lineNo,
+            rawText = line.rawText,
+            description = line.description,
+            qty = line.qty?.value,
+            qtyUnit = line.qty?.unit,
+            productClass = productClass,
+            attributes = mapper.writeValueAsString(attributes),
+            status = if (productClass == null) "unclassified" else "extracted",
+            position = index + 1,
+            sourceAnchor = mapper.writeValueAsString(line.anchor.toMap()),
+            extracted = mapper.writeValueAsString(line.toContract()),
+            needsReview = line.needsReview,
+            reviewReasons = line.reasons.sorted().map { it.code }.toTypedArray(),
+        )
+    }
+
+    private fun report(extraction: TenderExtraction): Map<String, Any> = mapOf(
+        "windows" to extraction.windows,
+        "calls" to extraction.calls,
+        "issues" to extraction.issues.map { mapOf("kind" to it.kind.code, "message" to it.message, "pages" to it.pages) },
+        "skipped" to extraction.skipped.map { mapOf("text" to it.row.rawText.take(300), "reason" to it.reason.code, "source" to it.row.anchor.toMap()) },
+    )
 }

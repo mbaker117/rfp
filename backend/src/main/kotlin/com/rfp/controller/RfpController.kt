@@ -7,10 +7,13 @@ import com.rfp.repository.*
 import com.rfp.service.MatchingEngineService
 import com.rfp.service.ReportService
 import com.rfp.service.TenderExtractionService
+import com.rfp.service.catalog.DocumentStore
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.Authentication
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionSynchronization
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.web.bind.annotation.*
 import org.springframework.web.multipart.MultipartFile
 import java.time.Instant
@@ -39,7 +42,8 @@ open class RfpController(
     private val proposalRepo: ProposalRepository,
     private val proposalLineRepo: ProposalLineRepository,
     private val tenderSupplierRepo: TenderSupplierRepository,
-    private val supplierRepo: SupplierRepository
+    private val supplierRepo: SupplierRepository,
+    private val documentStore: DocumentStore,
 ) {
     @PostMapping("/upload", consumes = ["multipart/form-data"])
     fun upload(
@@ -88,6 +92,10 @@ open class RfpController(
         tenderSupplierRepo.deleteByTenderId(id)
         tenderLineRepo.deleteByTenderId(id)
         tenderRepo.deleteById(id)
+        tender.documentId?.let { documentId ->
+            tenderRepo.flush()      // so that the deleted tender no longer counts as a user of the file
+            documentStore.removeIfUnused(documentId)
+        }
         return ResponseEntity.noContent().build()
     }
 
@@ -119,7 +127,9 @@ open class RfpController(
         proposalRepo.deleteByTenderId(id)
         matchResultRepo.deleteByLineTenderId(id)
         tenderRepo.save(tender.copy(status = "pending_match"))
-        matchingService.matchAsync(id)
+        // matchAsync runs on another thread and returns at once for a tender that is already done, which is what it
+        // would still read before this transaction commits.
+        afterCommit { matchingService.matchAsync(id) }
         return ResponseEntity.ok(mapOf("jobId" to "rfp-$id-match"))
     }
 
@@ -167,5 +177,12 @@ open class RfpController(
                 .body(reportService.exportPdf(id, proposalId))
             else -> ResponseEntity.badRequest().build()
         }
+    }
+
+    private fun afterCommit(action: () -> Unit) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) return action()
+        TransactionSynchronizationManager.registerSynchronization(object : TransactionSynchronization {
+            override fun afterCommit() = action()
+        })
     }
 }

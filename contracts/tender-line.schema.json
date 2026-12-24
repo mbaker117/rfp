@@ -53,8 +53,8 @@
           "brand": { "type": "string", "minLength": 1 },
           "series": { "type": ["string", "null"] },
           "equal_allowed": {
-            "description": "True when the line says 'or approved equal' or similar. False means the brand is mandatory.",
-            "type": "boolean"
+            "description": "True when the line says 'or approved equal' or similar. False means it refuses a substitute. Null when it names a brand and says neither: that is for a person to decide, and the line is flagged.",
+            "type": ["boolean", "null"]
           },
           "source_span": { "$ref": "#/$defs/sourceSpan" }
         }
@@ -95,6 +95,20 @@
       "type": "boolean",
       "default": false
     },
+    "parts": {
+      "description": "The products a composite line asks for, each with its quantity per ONE unit of the line. Never multiplied into the line's own quantity here: one board with eleven breakers is not eleven boards.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["description", "source_span"],
+        "additionalProperties": false,
+        "properties": {
+          "description": { "type": "string", "minLength": 1 },
+          "qty": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+          "source_span": { "$ref": "#/$defs/sourceSpan" }
+        }
+      }
+    },
     "skip_record": {
       "description": "Why this line yielded nothing, when it yielded nothing. Present means the line was seen and deliberately not extracted — the difference between a row that was read and a row that was lost.",
       "oneOf": [
@@ -115,13 +129,14 @@
       "type": "boolean"
     },
     "review_reasons": {
-      "description": "Why review is required: the validator's own findings (V1-V7 in §5.2), not prose.",
+      "description": "Why review is required: the validator's own findings (V1-V7 in §5.1), not prose.",
       "type": "array",
       "items": {
         "enum": [
-          "low_confidence", "no_source_span", "qty_missing", "qty_mismatch_stated_total",
-          "unit_unparseable", "class_unknown", "composite_unsplit", "garbled_text",
-          "schema_repair_used", "injection_attempt_detected"
+          "low_confidence", "no_source_span", "qty_missing", "qty_mismatch_column", "qty_shared", "unit_unparseable",
+          "unit_mismatch", "value_not_in_span", "value_ambiguous", "value_implausible", "attribute_unmapped", "figure_unread", "composite_unsplit",
+          "inherit_unresolved", "equal_allowed_ambiguous", "garbled_text", "hidden_row", "row_unaccounted",
+          "row_claimed_twice", "skip_overruled", "injection_attempt_detected"
         ]
       }
     }
@@ -139,7 +154,7 @@
       "minLength": 1
     },
     "sourceAnchor": {
-      "description": "A location in the source document. Either a PDF/DOCX position (page, optional table and row, optional bbox) or a spreadsheet cell — a BOQ arrives as both.",
+      "description": "A location in the source document. A PDF position (page, optional table and row, optional bbox), a spreadsheet cell, or a position in a Word file.",
       "type": "object",
       "oneOf": [
         {
@@ -164,6 +179,16 @@
           "properties": {
             "sheet": { "type": "string", "minLength": 1 },
             "cell": { "type": "string", "pattern": "^[A-Z]+[0-9]+$" }
+          }
+        },
+        {
+          "description": "A Word file: it has no pages until something lays it out, so the position is the paragraph or table counted from the start.",
+          "required": ["block"],
+          "additionalProperties": false,
+          "properties": {
+            "block": { "type": "integer", "minimum": 1 },
+            "table_id": { "type": ["string", "null"] },
+            "row": { "type": ["integer", "null"], "minimum": 0 }
           }
         }
       ]
@@ -196,7 +221,11 @@
           "default": "eq"
         },
         "confidence": { "$ref": "#/$defs/confidence" },
-        "source_span": { "$ref": "#/$defs/sourceSpan" }
+        "source_span": { "$ref": "#/$defs/sourceSpan" },
+        "inherited_from": {
+          "description": "line_no this value was copied from when the line says 'as item 1.2 but ...'. Its span is then in that line's text.",
+          "type": ["string", "null"]
+        }
       }
     }
   }

@@ -74,7 +74,7 @@ class LlmTelemetryTest {
     fun `each task is recorded under its own name and tagged with the run`() {
         val service = LlmService(StubClient("""{"lines":[]}"""), null, router())
 
-        service.withTender(42L) { service.parseTenderLines("tender text", emptyList()) }
+        service.withTender(42L) { service.readTenderWindow("system", "tender text") }
 
         assertThat(recorded.single().task).isEqualTo("parse_tender_lines")
         assertThat(recorded.single().tenderId).isEqualTo(42L)

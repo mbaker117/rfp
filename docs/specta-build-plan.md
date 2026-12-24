@@ -199,8 +199,8 @@ Exit: line coverage ≥99% on 3 real BOQs; field accuracy at target; review rate
 
 | # | Deliverable | Spec | Status |
 |---|---|---|---|
-| P2.1 | Full Line Contract (`source` anchor, verbatim `raw_text`, per-field confidence, `source_span`, `brand_mentions`, `equal_allowed`, `standards[]`, `inherit_from`, `composite`, `skip_record`) | §5.1 E3, §13A | MISSING — 5 fields of it exist |
-| P2.2 | E4 validators V1–V7, above all V1 row reconciliation and V2 span grounding | §5.1 | MISSING |
+| P2.1 | Full Line Contract (`source` anchor, verbatim `raw_text`, per-field confidence, `source_span`, `brand_mentions`, `equal_allowed`, `standards[]`, `inherit_from`, `composite`, `skip_record`) | §5.1 E3, §13A | **DONE** — `tender_line.extracted` (V22), checked against the schema in a test; anchors and raw text come from code, not the model |
+| P2.2 | E4 validators V1–V7, above all V1 row reconciliation and V2 span grounding | §5.1 | **DONE** — `TenderInterpreter`, `LineValidator`. V6 flags composites and lists their parts; splitting is left to a person |
 | P2.3 | E2 deterministic structural parse: header detection, merged-cell propagation, hidden rows, table stitching | §5.1 | **DONE** — `TenderStructureParser`: numbered rows with anchors, from pdf, xls(x) and doc(x). PDF lines come from PDFBox and not Docling, which ran rows together when measured |
 | P2.4 | E1 triage per page | §5.1 | **DONE** — the format is read from the bytes; each PDF page goes to the text parser or is listed for vision, garbled text layers included |
 | P2.5 | E5 targeted re-verification of low-confidence fields against the anchored region | §5.1 | MISSING |
@@ -208,6 +208,26 @@ Exit: line coverage ≥99% on 3 real BOQs; field accuracy at target; review rate
 | P2.7 | §5.3 cost guards: `tender.budget_usd`, 80% alert, 100% stop, partial delivery | §5.3 | MISSING |
 | P2.8 | Windowed reading of the whole document, no truncation | §5.1 | **DONE** (PR #14) |
 | P2.9 | Word tables read, not dropped | §5.1 E2 | **DONE** (PR #14) |
+
+### Tender extraction, measured (2026-12-25)
+
+The production pipeline on the nine readable synthetic fixtures, with Claude Haiku's recorded answers:
+
+| | stub | pipeline | spec target |
+|---|---|---|---|
+| line coverage | 82.43% | **100%** | ≥99% |
+| field accuracy | 49.60% | **98.26%** | not set |
+| false-confident | 96.43% | **5.08%** | ≤2% |
+| review rate | — | 11.86% | to be measured |
+
+**These are not evidence about real tenders.** The fixtures are ours, 59 lines in all, and the prompt was revised once
+after seeing its misses on them. The answers came from Haiku subagents rather than API calls, so there is no token
+or cost figure either. The false-confident rate is three lines, all of them wording: two descriptions, and one
+missing `material` where the class name already says copper.
+
+Two checks came out of looking at misses, and neither is in the spec. An attribute named in another unit
+(`airflow_cfm`) was silently compared with nothing. And a figure the model leaves out ("100 x 50 mm") was invisible to
+every check on what it *did* return; it is now flagged, at a cost of one extra reviewed line in 59.
 
 ## P3 — matching M0–M3
 

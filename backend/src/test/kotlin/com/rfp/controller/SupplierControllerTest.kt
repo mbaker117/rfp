@@ -6,6 +6,7 @@ import com.rfp.repository.CatalogIngestRepository
 import com.rfp.repository.CrawlRunRepository
 import com.rfp.repository.SupplierRepository
 import com.rfp.service.crawl.CrawlCoordinator
+import com.rfp.service.crawl.CrawlerSwitch
 import io.mockk.every
 import io.mockk.mockk
 import jakarta.validation.Validation
@@ -18,7 +19,8 @@ class SupplierControllerTest {
     private val catalogIngestRepo = mockk<CatalogIngestRepository>()
     private val crawlRunRepo = mockk<CrawlRunRepository>()
     private val crawlCoordinator = mockk<CrawlCoordinator>()
-    private val controller = SupplierController(repo, catalogIngestRepo, crawlRunRepo, crawlCoordinator)
+    private val controller =
+        SupplierController(repo, catalogIngestRepo, crawlRunRepo, crawlCoordinator, CrawlerSwitch(enabled = true))
 
     @Test
     fun `register saves and returns supplier`() {

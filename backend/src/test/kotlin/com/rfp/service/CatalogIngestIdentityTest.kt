@@ -17,7 +17,10 @@ class CatalogIngestIdentityTest {
     private val attrDefRepo = mockk<AttributeDefRepository>()
     private val productRepo = mockk<ProductRepository>()
     private val ingestRepo = mockk<CatalogIngestRepository>()
-    private val llmService = mockk<LlmService>()
+    private val llmService = mockk<LlmService>().also {
+        // runIngest tags the import for telemetry and the budget breaker; the tag is transparent to these tests.
+        every { it.withIngest(any(), any<() -> Any>()) } answers { secondArg<() -> Any>().invoke() }
+    }
     private val unitService = mockk<UnitNormalizationService>()
 
     private val supplier = Supplier(id = 1L, name = "Grainger")

@@ -154,6 +154,14 @@
             <version>1.6</version>
         </dependency>
 
+        <!-- JSON Schema (draft 2020-12): validates every LLM response against the contracts in /contracts,
+             which §8.2 makes the gate before a schema-repair attempt and then a deterministic fallback. -->
+        <dependency>
+            <groupId>com.networknt</groupId>
+            <artifactId>json-schema-validator</artifactId>
+            <version>1.5.1</version>
+        </dependency>
+
         <!-- Actuator / Micrometer -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

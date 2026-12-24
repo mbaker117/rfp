@@ -17,7 +17,10 @@ class CatalogIngestServiceTest {
     private val productPriceRepo = mockk<ProductPriceRepository>()
     private val priceHistoryRepo = mockk<ProductPriceHistoryRepository>()
     private val ingestRepo = mockk<CatalogIngestRepository>()
-    private val llmService = mockk<LlmService>()
+    private val llmService = mockk<LlmService>().also {
+        // runIngest tags the import for telemetry and the budget breaker; the tag is transparent to these tests.
+        every { it.withIngest(any(), any<() -> Any>()) } answers { secondArg<() -> Any>().invoke() }
+    }
     private val unitService = mockk<UnitNormalizationService>()
     private val docParser = mockk<DocumentParsingService>()
 

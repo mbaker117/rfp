@@ -30,9 +30,12 @@ class LlmService(
     private val llmClient: LlmClient,
     /** Optional second model for the schema-judgment tasks; see [judge]. */
     private val judgmentClient: JudgmentLlmClient? = null,
-    /** Telemetry sink (§8.2). Absent in unit tests, where no row is written and nothing else changes. */
-    private val llmCallRepo: com.rfp.repository.LlmCallRepository? = null,
-    private val pricing: ModelPricing? = null,
+    /**
+     * Decides which model answers each task, bounds the attempts, falls back, enforces the budget, and records
+     * every call (§8). A bare [ModelRouter] routes everything to [llmClient] and records nothing, which is what
+     * unit tests want; the wired bean is what production gets.
+     */
+    private val router: com.rfp.service.llm.ModelRouter = com.rfp.service.llm.ModelRouter(),
     val maxCrawlCandidateCharacters: Int = 12_000,
     private val maxCrawlResponseBytes: Int = 256 * 1024,
     private val maxCrawlResponseCharacters: Int = 256 * 1024,
@@ -61,70 +64,66 @@ class LlmService(
     private val log = org.slf4j.LoggerFactory.getLogger(javaClass)
     private val currentTenderId = ThreadLocal<Long?>()
     private val currentIngestId = ThreadLocal<Long?>()
+    private val currentBudget = ThreadLocal<com.rfp.service.llm.RunBudget?>()
 
     private fun call(systemPrompt: String, userMessage: String, task: String = "unspecified"): String {
-        val key = sha256("$systemPrompt|$userMessage")
+        val key = cacheKey(task, llmClient, systemPrompt, userMessage)
         cache[key]?.let { return it }                 // a cache hit costs nothing, so it is not a call
-        return record(task, llmClient) { llmClient.callDetailed(systemPrompt, userMessage) }
-            .text.also { cache[key] = it }
+        return route(task, llmClient, systemPrompt, userMessage).text.also { cache[key] = it }
     }
 
     /**
-     * Times a call and writes an [LlmCall] row: what it cost is a release metric (§8.2), and a failed call still
-     * cost tokens, so failures are recorded too. Telemetry must never break a pipeline, so a recording failure is
-     * swallowed; a missing row is a gap in reporting, not a lost import.
+     * §8.2's idempotency key: content, prompt version, and the model(s) that would answer. Once a task can be
+     * routed, keying on the content alone would serve one model's answer where another was asked for.
      */
-    private fun record(task: String, client: LlmClient, body: () -> LlmResponse): LlmResponse {
-        val started = System.currentTimeMillis()
-        try {
-            val response = body()
-            save(task, client, response, System.currentTimeMillis() - started, null)
-            return response
-        } catch (e: Exception) {
-            save(task, client, null, System.currentTimeMillis() - started, e.message)
-            throw e
-        }
-    }
+    private fun cacheKey(task: String, client: LlmClient, systemPrompt: String, userMessage: String) =
+        sha256("$task|${router.modelsFor(task, client)}|$CATALOG_PROMPT_VERSION|$systemPrompt|$userMessage")
 
-    private fun save(task: String, client: LlmClient, response: LlmResponse?, ms: Long, error: String?) {
-        val repo = llmCallRepo ?: return
-        try {
-            val model = client.modelId()
-            val inTokens = response?.inputTokens ?: 0
-            val outTokens = response?.outputTokens ?: 0
-            repo.save(LlmCall(
-                task = task,
-                model = model,
-                provider = client.providerName(),
-                promptVersion = if (task == "parse_catalog_chunk") CATALOG_PROMPT_VERSION else null,
-                inputTokens = inTokens,
-                outputTokens = outTokens,
-                cachedTokens = response?.cachedTokens ?: 0,
-                costUsd = pricing?.costUsd(model, inTokens, outTokens),
-                latencyMs = ms.toInt(),
-                truncated = response?.truncated ?: false,
-                failed = error != null,
-                errorMessage = error?.take(512),
-                tenderId = currentTenderId.get(),
-                ingestId = currentIngestId.get()
-            ))
-        } catch (e: Exception) {
-            log.warn("Could not record llm_call for task {}: {}", task, e.message)
-        }
-    }
+    /**
+     * Every call goes through the router, which picks the model for [task] (`rfp.llm.routes`, else [client]),
+     * bounds the attempts, falls back, checks the run's budget before each one, and writes the `llm_call` row.
+     * This service keeps the prompts and the cache; it no longer decides how a call is made.
+     */
+    private fun route(task: String, client: LlmClient, systemPrompt: String, userMessage: String): LlmResponse =
+        router.call(
+            task = task,
+            default = client,
+            systemPrompt = systemPrompt,
+            userMessage = userMessage,
+            promptVersion = if (task == "parse_catalog_chunk") CATALOG_PROMPT_VERSION else null,
+            budget = currentBudget.get(),
+            tenderId = currentTenderId.get(),
+            ingestId = currentIngestId.get(),
+        )
 
-    /** Tags every call made on this thread with the run it belongs to, so spend rolls up per tender and import. */
-    fun <T> withTender(tenderId: Long?, body: () -> T): T = withContext(currentTenderId, tenderId, body)
+    /**
+     * Tags every call made on this thread with the run it belongs to, so spend rolls up per tender and import,
+     * and arms the §5.3 cost breaker: [budgetUsd] is the tender's own ceiling (`tender.budget_usd`). Passing null
+     * records the calls but enforces no budget — a tender that predates the column, or a test.
+     */
+    fun <T> withTender(tenderId: Long?, budgetUsd: java.math.BigDecimal? = null, body: () -> T): T =
+        withContext(currentTenderId, tenderId, tenderId?.let { id ->
+            budgetUsd?.let { com.rfp.service.llm.RunBudget.Tender(id, it) }
+        }, body)
 
-    fun <T> withIngest(ingestId: Long?, body: () -> T): T = withContext(currentIngestId, ingestId, body)
+    fun <T> withIngest(ingestId: Long?, body: () -> T): T =
+        withContext(currentIngestId, ingestId, ingestId?.let { com.rfp.service.llm.RunBudget.Ingest(it) }, body)
 
-    private fun <T> withContext(holder: ThreadLocal<Long?>, value: Long?, body: () -> T): T {
-        val previous = holder.get()
+    private fun <T> withContext(
+        holder: ThreadLocal<Long?>,
+        value: Long?,
+        budget: com.rfp.service.llm.RunBudget?,
+        body: () -> T,
+    ): T {
+        val previousId = holder.get()
+        val previousBudget = currentBudget.get()
         holder.set(value)
+        currentBudget.set(budget)
         try {
             return body()
         } finally {
-            holder.set(previous)
+            holder.set(previousId)
+            currentBudget.set(previousBudget)
         }
     }
 
@@ -137,10 +136,11 @@ class LlmService(
      */
     private fun judge(systemPrompt: String, userMessage: String, task: String = "judgment"): String {
         val client = judgmentClient?.client ?: return call(systemPrompt, userMessage, task)
-        val key = sha256("judgment|$systemPrompt|$userMessage")
+        // Bare task, so the key names whichever model the route would actually pick; "judgment" only separates
+        // this entry from the same prompt asked of the main client.
+        val key = cacheKey(task, client, "judgment|$systemPrompt", userMessage)
         cache[key]?.let { return it }
-        return record(task, client) { client.callDetailed(systemPrompt, userMessage) }
-            .text.also { cache[key] = it }
+        return route(task, client, systemPrompt, userMessage).text.also { cache[key] = it }
     }
 
     // Falls back to salvaging truncated JSON: all complete top-level objects in a "products" array
@@ -434,10 +434,8 @@ class LlmService(
             {"products":[{"className":string,"name":string,"mpn"?:string,"price"?:number,"currency"?:string,
               "attributes":{"item_no"?:string,"brand"?:string,"manualLink"?:string,...specKeys}}]}
         """.trimIndent() + continuation
-        // Skip cache — site content varies. Recorded per call, since catalog extraction is most of the spend.
-        val response = record("parse_catalog_chunk", llmClient) {
-            llmClient.callDetailed(system, rawText.take(100_000))
-        }
+        // Skip cache — site content varies. Routed and recorded per call: catalog extraction is most of the spend.
+        val response = route("parse_catalog_chunk", llmClient, system, rawText.take(100_000))
         val (json, repaired) = parseJsonDetailed(response.text)
         val products = json["products"] ?: throw LlmException("LLM response missing 'products' key")
         return CatalogBatchResult(

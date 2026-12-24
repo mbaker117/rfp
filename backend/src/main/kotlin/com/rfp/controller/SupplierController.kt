@@ -9,6 +9,7 @@ import com.rfp.repository.SupplierRepository
 import com.rfp.service.CatalogIngestService
 import com.rfp.service.ScrapeService
 import com.rfp.service.crawl.CrawlCoordinator
+import com.rfp.service.crawl.CrawlerSwitch
 import jakarta.validation.Constraint
 import jakarta.validation.ConstraintValidator
 import jakarta.validation.ConstraintValidatorContext
@@ -119,7 +120,8 @@ class SupplierController(
     private val repo: SupplierRepository,
     private val catalogIngestRepo: CatalogIngestRepository,
     private val crawlRunRepo: CrawlRunRepository,
-    private val crawlCoordinator: CrawlCoordinator
+    private val crawlCoordinator: CrawlCoordinator,
+    private val crawlerSwitch: CrawlerSwitch
 ) {
 
     @Autowired
@@ -206,6 +208,8 @@ class SupplierController(
 
     @PostMapping("/{id}/catalog/scrape")
     fun triggerScrape(@PathVariable id: Long): ResponseEntity<Map<String, Any?>> {
+        if (!crawlerSwitch.enabled)
+            return ResponseEntity.status(409).body(mapOf("error" to CrawlerSwitch.REASON))
         val supplier = repo.findById(id).orElse(null) ?: return ResponseEntity.notFound().build()
         return if (supplier.officialWebsite != null) {
             // Adaptive crawler path: enqueue a resumable crawl run

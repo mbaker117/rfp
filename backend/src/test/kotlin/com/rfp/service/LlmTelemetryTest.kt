@@ -3,6 +3,7 @@ package com.rfp.service
 import com.rfp.domain.LlmCall
 import com.rfp.dto.AttributeUsage
 import com.rfp.repository.LlmCallRepository
+import com.rfp.service.llm.ModelRouter
 import io.mockk.every
 import io.mockk.mockk
 import org.assertj.core.api.Assertions.assertThat
@@ -19,6 +20,9 @@ class LlmTelemetryTest {
     }
     private val pricing = ModelPricing().apply { prices = mapOf("deepseek-flash" to "0.30/1.20") }
 
+    /** Telemetry lives in the router now; LlmService owns the prompts and the cache. */
+    private fun router() = ModelRouter(llmCallRepo = repo, pricing = pricing).also { it.sleeper = {} }
+
     private class StubClient(
         val reply: String = """{"products":[]}""",
         val fail: Boolean = false
@@ -34,7 +38,7 @@ class LlmTelemetryTest {
 
     @Test
     fun `a call records its task, model, tokens and cost in dollars`() {
-        LlmService(StubClient(), null, repo, pricing).parseCatalogBatch("catalog text", emptyList())
+        LlmService(StubClient(), null, router()).parseCatalogBatch("catalog text", emptyList())
 
         val call = recorded.single()
         assertThat(call.task).isEqualTo("parse_catalog_chunk")
@@ -51,20 +55,24 @@ class LlmTelemetryTest {
 
     @Test
     fun `a failed call is recorded too, because it still cost tokens`() {
-        val service = LlmService(StubClient(fail = true), null, repo, pricing)
+        val service = LlmService(StubClient(fail = true), null, router())
 
         assertThatThrownBy { service.parseCatalogBatch("catalog text", emptyList()) }
             .isInstanceOf(LlmException::class.java)
 
-        val call = recorded.single()
-        assertThat(call.failed).isTrue()
-        assertThat(call.errorMessage).contains("429")
-        assertThat(call.task).isEqualTo("parse_catalog_chunk")
+        // A 429 is retryable, so the router made its two allowed attempts; both are recorded, because both
+        // reached the provider and both cost tokens.
+        assertThat(recorded).hasSize(2)
+        assertThat(recorded).allSatisfy {
+            assertThat(it.failed).isTrue()
+            assertThat(it.errorMessage).contains("429")
+            assertThat(it.task).isEqualTo("parse_catalog_chunk")
+        }
     }
 
     @Test
     fun `each task is recorded under its own name and tagged with the run`() {
-        val service = LlmService(StubClient("""{"lines":[]}"""), null, repo, pricing)
+        val service = LlmService(StubClient("""{"lines":[]}"""), null, router())
 
         service.withTender(42L) { service.parseTenderLines("tender text", emptyList()) }
 
@@ -74,7 +82,7 @@ class LlmTelemetryTest {
 
     @Test
     fun `a cache hit is not recorded as a call`() {
-        val service = LlmService(StubClient("""{"groups":[]}"""), null, repo, pricing)
+        val service = LlmService(StubClient("""{"groups":[]}"""), null, router())
         val usage = listOf(AttributeUsage("phase", 5, listOf("1")))
 
         service.findDuplicateAttributes("AC Motor", usage)
@@ -85,7 +93,7 @@ class LlmTelemetryTest {
 
     @Test
     fun `an unpriced model records no cost rather than a free one`() {
-        val service = LlmService(StubClient(), null, repo, ModelPricing())   // no prices configured
+        val service = LlmService(StubClient(), null, ModelRouter(llmCallRepo = repo, pricing = ModelPricing()))
 
         service.parseCatalogBatch("catalog text", emptyList())
 

@@ -59,8 +59,15 @@ open class CatalogIngestService(
      * whole document was processed, so a capped or partially failed run never stales products it
      * simply did not read.
      */
+    /**
+     * Tags this import's LLM calls so spend rolls up per import (§8.2, cost per catalog SKU) and the import
+     * budget applies. The chunk workers run on their own threads, so each one is tagged again inside its task.
+     */
     // Internal — package-private for tests
-    fun runIngest(ingest: CatalogIngest, rawText: String, source: String) {
+    fun runIngest(ingest: CatalogIngest, rawText: String, source: String) =
+        llmService.withIngest(ingest.id) { doIngest(ingest, rawText, source) }
+
+    private fun doIngest(ingest: CatalogIngest, rawText: String, source: String) {
         val supplier = ingest.supplier
         val chunks = CatalogChunker.chunk(rawText, chunkChars)
         if (chunks.isEmpty()) throw IllegalStateException("No text could be extracted from the document (is it a scanned PDF?)")
@@ -88,7 +95,10 @@ open class CatalogIngestService(
         try {
             toProcess.withIndex().chunked(workers).forEach { wave ->
                 val knownClasses = knownClassSchemas()
-                val futures = wave.map { (i, text) -> i to pool.submit(Callable { extractCached(text, knownClasses) }) }
+                val futures = wave.map { (i, text) ->
+                    // withIngest again: the run tag is thread-local and these calls are made on pool threads.
+                    i to pool.submit(Callable { llmService.withIngest(ingest.id) { extractCached(text, knownClasses) } })
+                }
                 for ((i, future) in futures) {
                     val label = "Chunk ${i + 1}/${toProcess.size}"
                     val outcome = try {

@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://specta.local/contracts/product.schema.json",
+  "title": "Product",
+  "description": "One catalog SKU as the matching engine sees it (spec §3, §4). Two rules shape this contract and are enforced here rather than hoped for: every attribute carries its provenance, because field-level precedence (human > feed > decoder > cert_registry > llm_parse > scrape) decides which write wins and a lower-precedence write must never overwrite a higher one; and **price is absent**, because rule 9 keeps price out of anything a prompt can reach. A document that carries a price field is not a Product.",
+  "type": "object",
+  "required": ["mpn", "name", "lifecycle", "attributes"],
+  "additionalProperties": false,
+  "properties": {
+    "id": { "type": ["integer", "null"], "description": "Null before the row exists." },
+    "tenant_id": {
+      "description": "Every product belongs to one tenant; cross-tenant learning is contractually excluded (§3). Null only in a single-tenant build, which this is until P1.1.",
+      "type": ["string", "null"],
+      "format": "uuid"
+    },
+    "principal_id": {
+      "description": "The manufacturer or distributor whose catalog this came from.",
+      "type": ["integer", "null"]
+    },
+    "mpn": {
+      "description": "Manufacturer part number: the identity. Unique per (tenant, principal). Never generated, never guessed — a product without one is matched by other means, not given a made-up MPN.",
+      "type": "string",
+      "minLength": 1
+    },
+    "gtin": {
+      "description": "GTIN/EAN where known, as a join key.",
+      "type": ["string", "null"],
+      "pattern": "^[0-9]{8,14}$"
+    },
+    "name": { "type": "string", "minLength": 1 },
+    "class": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["code", "system"],
+          "additionalProperties": false,
+          "properties": {
+            "system": { "enum": ["ETIM", "ECLASS", "UNSPSC", "local"] },
+            "code": { "type": "string", "minLength": 1 },
+            "confidence": { "$ref": "#/$defs/confidence" }
+          }
+        }
+      ]
+    },
+    "lifecycle": {
+      "description": "An obsolete SKU referenced by an old tender is a lifecycle guard, not a match (§13F), so the state is part of the contract.",
+      "enum": ["active", "obsolete", "superseded", "pending_review"]
+    },
+    "superseded_by": {
+      "description": "MPN of the replacement, when lifecycle is 'superseded'.",
+      "type": ["string", "null"]
+    },
+    "sellable": {
+      "description": "Whether this SKU can actually be sold. §4.1: set ONLY from a T0 distributor file — never inferred from a datasheet, a web page or a model's opinion. Null means unknown, which is not the same as false.",
+      "type": ["boolean", "null"]
+    },
+    "datasheet": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["document_id"],
+          "additionalProperties": false,
+          "properties": {
+            "document_id": { "type": "integer" },
+            "page_from": { "type": ["integer", "null"], "minimum": 1 },
+            "page_to": { "type": ["integer", "null"], "minimum": 1 }
+          }
+        }
+      ]
+    },
+    "attributes": {
+      "description": "The specs. Keyed by attribute name; one entry per attribute_def, as the unique(product_id, attr_def_id) constraint requires.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/productAttribute" }
+    },
+    "version": {
+      "description": "Bumped on every published change, so a proposal can state which version of the SKU it quoted.",
+      "type": ["integer", "null"],
+      "minimum": 1
+    }
+  },
+  "$defs": {
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "productAttribute": {
+      "type": "object",
+      "required": ["name", "provenance", "confidence"],
+      "additionalProperties": false,
+      "description": "Exactly one of value_num / value_text / value_bool carries the value; value_num_hi is the upper bound of a range. Split by type rather than held as 'any' so the matcher compares numbers as numbers.",
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "value_num": { "type": ["number", "null"] },
+        "value_num_hi": { "type": ["number", "null"] },
+        "value_text": { "type": ["string", "null"] },
+        "value_bool": { "type": ["boolean", "null"] },
+        "unit": {
+          "description": "The unit as stored.",
+          "type": ["string", "null"]
+        },
+        "value_canonical": {
+          "description": "value_num converted to the attribute_def's canonical unit. The matcher compares this, so a product in inches and a line in millimetres can be compared at all.",
+          "type": ["number", "null"]
+        },
+        "provenance": {
+          "description": "Where this value came from, and therefore which writes may overwrite it. The order is fixed: human > feed > decoder > cert_registry > llm_parse > scrape.",
+          "enum": ["human", "feed", "decoder", "cert_registry", "llm_parse", "scrape"]
+        },
+        "confidence": {
+          "$ref": "#/$defs/confidence",
+          "description": "1.0 for human, feed and decoder values; a model's own estimate for llm_parse."
+        },
+        "source_document_id": { "type": ["integer", "null"] },
+        "source_anchor": {
+          "description": "Where in that document the value is, so a disputed spec can be looked at (§0 rule 4).",
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "tender-line.schema.json#/$defs/sourceAnchor" }
+          ]
+        },
+        "verified_by": { "type": ["string", "null"], "format": "uuid" },
+        "verified_at": { "type": ["string", "null"], "format": "date-time" }
+      }
+    }
+  }
+}

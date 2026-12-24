@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { api } from '@/src/lib/api';
 import type { Supplier } from '@/src/lib/types';
 import { useAuth } from '@/src/hooks/useAuth';
+import { crawlerEnabled } from '@/src/lib/features';
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
 
@@ -122,9 +123,12 @@ export default function AdminSuppliersPage() {
                 <td className="px-4 py-3"><ScrapeBadge status={s.scrapeStatus} /></td>
                 <td className="px-4 py-3">
                   <div className="flex gap-3 items-center">
+                    {/* Crawling is switched off (see src/lib/features.ts). */}
+                    {crawlerEnabled && (
                     <button onClick={() => triggerScrape(s.id)} className="text-xs text-indigo-600 hover:text-indigo-800 font-medium">
                       Scrape
                     </button>
+                    )}
                     <label className="text-xs text-slate-600 hover:text-slate-900 font-medium cursor-pointer">
                       Upload Catalog
                       <input type="file" accept=".pdf,.doc,.docx,.xls,.xlsx" className="hidden"

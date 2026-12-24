@@ -7,6 +7,7 @@ import com.rfp.dto.CrawlCountsDto
 import com.rfp.dto.CrawlRunDetailDto
 import com.rfp.repository.CrawlRunRepository
 import com.rfp.service.crawl.CrawlCoordinator
+import com.rfp.service.crawl.CrawlerSwitch
 import org.springframework.http.ResponseEntity
 import org.springframework.security.access.prepost.PreAuthorize
 import org.springframework.web.bind.annotation.GetMapping
@@ -20,7 +21,8 @@ import org.springframework.web.bind.annotation.RestController
 @PreAuthorize("hasRole('ADMIN')")
 class CrawlController(
     private val runRepo: CrawlRunRepository,
-    private val coordinator: CrawlCoordinator
+    private val coordinator: CrawlCoordinator,
+    private val crawlerSwitch: CrawlerSwitch
 ) {
 
     companion object {
@@ -42,6 +44,8 @@ class CrawlController(
 
     @PostMapping("/{runId}/resume")
     fun resume(@PathVariable runId: Long): ResponseEntity<Any> {
+        // Reading and cancelling a run stay open while the crawler is off; restarting its work does not.
+        if (!crawlerSwitch.enabled) return ResponseEntity.status(409).body(mapOf("error" to CrawlerSwitch.REASON))
         val run = runRepo.findById(runId).orElse(null)
             ?: return ResponseEntity.notFound().build()
         // Resuming a fully-completed or already-cancelled-beyond-recovery run is invalid.
@@ -66,6 +70,7 @@ class CrawlController(
 
     @PostMapping("/{runId}/retry-failed")
     fun retryFailed(@PathVariable runId: Long): ResponseEntity<Any> {
+        if (!crawlerSwitch.enabled) return ResponseEntity.status(409).body(mapOf("error" to CrawlerSwitch.REASON))
         val run = runRepo.findById(runId).orElse(null)
             ?: return ResponseEntity.notFound().build()
         if (run.status !in setOf(CrawlRunStatus.FAILED, CrawlRunStatus.PARTIAL)) {

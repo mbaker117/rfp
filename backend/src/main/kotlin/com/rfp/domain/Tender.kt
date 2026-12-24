@@ -11,5 +11,8 @@ data class Tender(
     val filename: String,
     val fileType: String,
     val status: String = "uploading",
+    /** LLM spend ceiling for this tender (§5.3). The breaker stops the run at 100% and delivers partial results. */
+    @Column(name = "budget_usd", nullable = false)
+    val budgetUsd: java.math.BigDecimal = java.math.BigDecimal("3.00"),
     val createdAt: Instant = Instant.now()
 )

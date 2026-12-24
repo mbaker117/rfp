@@ -5,6 +5,7 @@ import com.rfp.repository.CrawlRunRepository
 import com.rfp.repository.SupplierRepository
 import com.rfp.service.ScrapeService
 import com.rfp.service.crawl.CrawlCoordinator
+import com.rfp.service.crawl.CrawlerSwitch
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.scheduling.annotation.Scheduled
@@ -18,7 +19,8 @@ class CatalogRefreshJob(
     private val scrapeService: ScrapeService,
     private val coordinator: CrawlCoordinator,
     private val crawlRunRepo: CrawlRunRepository,
-    @Value("\${rfp.scraper.adaptive-enabled:true}") private val adaptiveEnabled: Boolean = true
+    @Value("\${rfp.scraper.adaptive-enabled:true}") private val adaptiveEnabled: Boolean = true,
+    private val crawlerSwitch: CrawlerSwitch = CrawlerSwitch(enabled = true)
 ) {
     companion object {
         /** Non-terminal statuses that mean a supplier is already being crawled. */
@@ -28,6 +30,8 @@ class CatalogRefreshJob(
     @Scheduled(cron = "0 0 2 * * *", zone = "Asia/Amman")
     @SchedulerLock(name = "catalogRefreshJob", lockAtMostFor = "PT2H")
     fun refresh() {
+        // Nightly re-crawl is crawling: off with the crawler. Catalogs are refreshed by re-uploading the file.
+        if (!crawlerSwitch.enabled) return
         val cutoff = Instant.now().minus(7, ChronoUnit.DAYS)
         supplierRepo.findByLastScrapedAtBeforeOrLastScrapedAtIsNull(cutoff)
             .filter { supplier ->

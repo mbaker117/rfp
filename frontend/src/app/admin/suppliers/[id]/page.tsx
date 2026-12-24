@@ -6,6 +6,7 @@ import type { AdminProduct, CrawlRunDetail, CrawlRunSummary, IngestRecord, Suppl
 import { useAuth } from '@/src/hooks/useAuth';
 import { ProductAttributePanel } from '@/src/components/ProductAttributePanel';
 import { CrawlRunPanel } from '@/src/components/CrawlRunPanel';
+import { crawlerEnabled } from '@/src/lib/features';
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
 
@@ -212,7 +213,8 @@ export default function SupplierDetailPage() {
               'bg-slate-100 text-slate-500'
             }`}>{supplier.scrapeStatus}</span>
 
-            {supplier.officialWebsite ? (
+            {/* Crawling is switched off (see src/lib/features.ts); the backend answers these with 409. */}
+            {crawlerEnabled && (supplier.officialWebsite ? (
               <button
                 onClick={() => triggerScrape()}
                 className="text-sm bg-indigo-600 text-white px-3 py-1 rounded-md hover:bg-indigo-700 transition-colors"
@@ -237,7 +239,7 @@ export default function SupplierDetailPage() {
                   Scrape
                 </button>
               </div>
-            )}
+            ))}
 
             {supplier.categories.length > 0 && (
               <span className="text-sm text-slate-500">Categories: {supplier.categories.join(', ')}</span>

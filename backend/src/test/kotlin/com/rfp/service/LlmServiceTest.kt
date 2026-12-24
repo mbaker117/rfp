@@ -251,7 +251,8 @@ class LlmServiceTest {
 
     @Test
     fun `defineClass returns attribute defs with match ops`() {
-        val llmClient = mockk<LlmClient>()
+        // The cache key now names the model that would answer (§8.2), so modelId() is read before the call.
+        val llmClient = mockk<LlmClient>(relaxed = true)
         val service = LlmService(llmClient)
         every { llmClient.callDetailed(any(), any()) } returns LlmResponse(truncated = false, text = """
             {"className":"Multimeter","attributeDefs":[
@@ -267,7 +268,8 @@ class LlmServiceTest {
 
     @Test
     fun `parseTenderLines returns lines with attributes`() {
-        val llmClient = mockk<LlmClient>()
+        // The cache key now names the model that would answer (§8.2), so modelId() is read before the call.
+        val llmClient = mockk<LlmClient>(relaxed = true)
         val service = LlmService(llmClient)
         every { llmClient.callDetailed(any(), any()) } returns LlmResponse(truncated = false, text = """
             {"lines":[{"className":"Multimeter","description":"True RMS multimeter 1000V",
@@ -282,7 +284,8 @@ class LlmServiceTest {
 
     @Test
     fun `estimateAcceptance parses probability and reasoning`() {
-        val llmClient = mockk<LlmClient>()
+        // The cache key now names the model that would answer (§8.2), so modelId() is read before the call.
+        val llmClient = mockk<LlmClient>(relaxed = true)
         val service = LlmService(llmClient)
         every { llmClient.callDetailed(any(), any()) } returns LlmResponse(truncated = false, text = """{"probability": 82, "reasoning": "Good spec compliance and competitive price."}""")
 

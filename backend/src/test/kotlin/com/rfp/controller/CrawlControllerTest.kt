@@ -7,6 +7,7 @@ import com.rfp.domain.Supplier
 import com.rfp.repository.CrawlRunRepository
 import com.rfp.security.JwtUtil
 import com.rfp.service.crawl.CrawlCoordinator
+import com.rfp.service.crawl.CrawlerSwitch
 import io.mockk.every
 import io.mockk.just
 import io.mockk.Runs
@@ -31,7 +32,11 @@ class CrawlControllerTest {
      *  @PreAuthorize("hasRole('ADMIN')") on CrawlController is enforced. */
     @TestConfiguration
     @EnableMethodSecurity
-    class MethodSecurityConfig
+    class MethodSecurityConfig {
+        /** A real switch, on: this slice tests the crawler's own behaviour. CrawlerSwitchTest covers it switched off. */
+        @org.springframework.context.annotation.Bean
+        fun crawlerSwitch() = CrawlerSwitch(enabled = true)
+    }
 
     @Autowired
     lateinit var mvc: MockMvc

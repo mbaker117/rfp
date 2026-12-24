@@ -39,6 +39,18 @@ rfp:
     # The schema tasks (naming attributes, merging duplicate names and value spellings) judge the catalog rather
     # than read it, and a wrong judgment rewrites what a product is. They are a few dozen calls per import, so
     # they can run on a stronger model than extraction. Unset = the main provider does them too.
+    # Per-million-token prices, keyed by a model-id prefix, so llm_call rows carry dollars (§8.2). A model with no
+    # price here records a null cost, never a zero — an unpriced call must not look free. Verify at build:
+    # these are the published rates as of 2026-12.
+    prices:
+      claude-opus: 5/25
+      claude-sonnet-5: 2/10
+      claude-sonnet-4: 3/15
+      claude-haiku-4-5: 1/5
+      gpt-5-mini: 0.25/2
+      gpt-5.4-nano: 0.20/1.25
+      deepseek-flash: 0.30/1.20      # off-peak is half; peak is assumed, so cost is never understated
+      deepseek-v4-pro: 1.32/3.96
     judgment:
       provider: ${RFP_LLM_JUDGMENT_PROVIDER:}   # anthropic | openai | deepseek
       model: ${RFP_LLM_JUDGMENT_MODEL:}         # blank = that provider's default

@@ -34,6 +34,7 @@ class AnthropicLlmClient(
     /** Its own key when set, else the shared one; likewise the model, so only the provider line has to change. */
     val apiKey = anthropicKey.ifBlank { sharedKey }
     val model = model.ifBlank { DEFAULT_MODEL }
+    override fun modelId() = model
 
     private val effectiveBaseUrl = baseUrl.ifBlank { "https://api.anthropic.com/v1/" }
 
@@ -77,7 +78,14 @@ class AnthropicLlmClient(
             // The text block is not always first: a thinking block can precede it.
             val text = json["content"]?.firstOrNull { it["type"]?.asText() == "text" }?.get("text")?.asText()
                 ?: throw LlmException("Empty LLM response")
-            LlmResponse(text, truncated = json["stop_reason"]?.asText() == "max_tokens")
+            val usage = json["usage"]
+            LlmResponse(
+                text,
+                truncated = json["stop_reason"]?.asText() == "max_tokens",
+                inputTokens = usage?.get("input_tokens")?.asInt(),
+                outputTokens = usage?.get("output_tokens")?.asInt(),
+                cachedTokens = usage?.get("cache_read_input_tokens")?.asInt()
+            )
         }
     }
 

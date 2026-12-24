@@ -1,0 +1,135 @@
+# Specta Build Plan — toward Build Spec v1
+
+Supersedes `specta-gap-analysis.md` (written 2026-07-25, describes the pre-V3 `instrument`/`company` era).
+Status verified against the code on 2026-12-24. Phases and exit criteria are the spec's own (§10); this file
+tracks where the code stands against each and what has to be built.
+
+**The decision this plan follows:** build toward the spec, in spec phase order. The repo currently implements a
+simpler, different system — supplier-scoped catalog upload/crawl → one-shot tender parse → in-memory
+attribute-ratio scoring → three priced proposal variants — and the spec's load-bearing machinery is absent.
+
+**The rule the spec sets and this plan keeps:** phases are gated by harness numbers, not by code being written.
+No phase is "done" because its files exist.
+
+---
+
+## P0 — foundations (harness, router, telemetry)
+
+Exit: the harness runs end-to-end on a stub pipeline.
+
+| # | Deliverable | Spec | Status |
+|---|---|---|---|
+| P0.1 | `llm_call` telemetry: tokens in/out, cost, latency, model, task, prompt version, cache reads | §3, §8.2 | MISSING |
+| P0.2 | Model router: per-task routing table, budgets, fallback chain, escalation | §8.1 | PARTIAL — one provider + one judgment provider, no table, no budgets |
+| P0.3 | `/fixtures` with the spec's synthetic nasties (merged cells, page-spanning tables, dittos, composites, "or approved equal", rotated scans, Arabic-Indic digits, mixed units, an injection attempt) | §9 | MISSING |
+| P0.4 | `/contracts` JSON Schemas for the Line, Product and Match contracts | §13A | MISSING |
+| P0.5 | Harness runner + metric computation (line coverage, field accuracy, top-1/3, review rate, verdict accuracy, false-confident rate, cost and wall-clock per tender) | §9 | MISSING |
+| P0.6 | CI running the harness on every PR touching prompts, models, retrieval or pipeline code, with regression gates | §9 | MISSING — no `.github/` at all |
+
+Note: the one-off `ModelComparison` test tool measures extraction coverage and cost per model. It is the seed of
+P0.5, not a substitute for it.
+
+## P1 — catalog vertical slice
+
+Exit: §4.4 acceptance criteria met on the pilot principal (≥95% classified, ≤1% audited attribute error on a
+100-record sample, decoder suite green, ≥90% datasheet link).
+
+| # | Deliverable | Spec | Status |
+|---|---|---|---|
+| P1.1 | `product_attribute` with per-value provenance, `source_anchor`, `value_canonical`, `confidence`, precedence merge | §3, rule 4 | MISSING — attributes are an untyped JSONB blob |
+| P1.2 | Source tiers T0 (distributor file defines the SKU universe), T1/T2 (BMEcat/FAB-DIS/Icecat), decoder packs with ≥30-case suites | §4.1 | MISSING — products originate from LLM parses and the crawler |
+| P1.3 | A2 triage (text coverage, table density, language, rotation → route) | §4.2 | MISSING |
+| P1.4 | A3 T3 parse with cell anchors and header schema induction | §4.2 | MISSING — PDFBox text strip only |
+| P1.5 | A6 deterministic validators (plausibility bounds, required-attribute completeness, MPN format, cross-field consistency, anchor presence) | §4.2 | MOSTLY MISSING |
+| P1.6 | A7 review queue + reviewer UI with rendered source crop | §4.2 | MISSING — everything publishes unreviewed |
+| P1.7 | A8 publish: precedence merge, version increment, index refresh | §4.2 | MISSING |
+| P1.8 | A5 classify by alias → embedding centroid → selection-only LLM over top-10 | §4.2, §8.1 | WRONG MECHANISM — the extraction LLM free-texts the class name, which §8.1 forbids |
+| P1.9 | A4 completion: Arabic-Indic digits, range parsing (`63–100 A` → num/num_hi), locale decimals | §4.2 | PARTIAL — unit conversion only |
+| P1.10 | §4.4 acceptance measurement and per-principal gating | §4.4 | MISSING |
+
+## P2 — tender extraction E1–E6
+
+Exit: line coverage ≥99% on 3 real BOQs; field accuracy at target; review rate and cost measured.
+
+| # | Deliverable | Spec | Status |
+|---|---|---|---|
+| P2.1 | Full Line Contract (`source` anchor, verbatim `raw_text`, per-field confidence, `source_span`, `brand_mentions`, `equal_allowed`, `standards[]`, `inherit_from`, `composite`, `skip_record`) | §5.1 E3, §13A | MISSING — 5 fields of it exist |
+| P2.2 | E4 validators V1–V7, above all V1 row reconciliation and V2 span grounding | §5.1 | MISSING |
+| P2.3 | E2 deterministic structural parse: header detection, merged-cell propagation, hidden rows, table stitching | §5.1 | MISSING — cells flattened to text |
+| P2.4 | E1 triage per page | §5.1 | MISSING — extension sniff only |
+| P2.5 | E5 targeted re-verification of low-confidence fields against the anchored region | §5.1 | MISSING |
+| P2.6 | E6 review routing: flagged lines, side-by-side crop, bulk accept, write-back as `provenance='human'` | §5.1 | MISSING |
+| P2.7 | §5.3 cost guards: `tender.budget_usd`, 80% alert, 100% stop, partial delivery | §5.3 | MISSING |
+| P2.8 | Windowed reading of the whole document, no truncation | §5.1 | **DONE** (PR #14) |
+| P2.9 | Word tables read, not dropped | §5.1 E2 | **DONE** (PR #14) |
+
+## P3 — matching M0–M3
+
+Exit: top-3 at target on 100 labeled lines; zero out-of-set IDs.
+
+| # | Deliverable | Spec | Status |
+|---|---|---|---|
+| P3.1 | M1 hard filter compiled to SQL over canonical units, eligible/unverifiable split, relaxation ladder, `safety_critical` never-relax | §6.2 | MISSING — post-hoc `filter { score > 0 }` in Kotlin |
+| P3.2 | M2 hybrid retrieval: tsvector + pg_trgm ∥ pgvector, RRF(k=60), top-50, family collapse | §6.3 | MISSING — loads every product of the class into memory |
+| P3.3 | M3 rerank + explain: selection-only LLM over a grounded ID set, abstain, schema repair | §6.4 | MISSING; the existing `estimateAcceptance` is the opposite contract and §10 says replace it |
+| P3.4 | M0 class scoping: alias → centroid margins → τ_class → selection-only LLM → crosswalk | §6.1 | PARTIAL — single name lookup |
+| P3.5 | Brand / "or approved equal": principal lock, cross-principal widening, alternates labeling | §6.2 | MISSING |
+| P3.6 | pgvector in the database image and an embedding choice benchmarked on Arabic | §3, §12.6 | MISSING — plain `postgres:16-alpine` |
+
+## P4 — verdicts, confidence, corrections
+
+Exit: verdict accuracy on labeled attributes; a correction demonstrably changes the next run.
+
+| # | Deliverable | Spec | Status |
+|---|---|---|---|
+| P4.1 | §6.8 correction capture: "Remember this?", `learn_scope`, reason codes, alias/rule derivation, conflict check | §6.8 | MISSING — overrides record nothing, so the stated moat accrues at zero |
+| P4.2 | M5 confidence (weighted signals) + calibration + `auto_suggested`/`needs_review`/`NOT_FOUND` routing | §6.7 | MISSING — one integer: share of attrs compliant |
+| P4.3 | Line-level verdict with fail-safe aggregation; `safety_critical`, `required_for_compliance` | §6.5 | MISSING — and the exact name/MPN path skips attribute comparison entirely |
+| P4.4 | `range_contains` and `superset` match ops | §3, §6.5 | MISSING — DB CHECK allows only eq/gte/lte |
+| P4.5 | §6.6 rules engine: predicate DSL, exclude/require/prefer/bundle, scoping, priority, kill switch, audit | §6.6 | MISSING |
+| P4.6 | Review UI for lines | §6.7 | MISSING |
+| P4.7 | Per-attribute deterministic verdicts in pure code | §6.5 | **DONE**, incl. ordered lettered scales (`OrderedSpecScales`) |
+
+## P5 — document preparation
+
+Exit: a pilot engineer says "I would submit this" on a historical tender.
+
+| # | Deliverable | Spec | Status |
+|---|---|---|---|
+| P5.1 | Compliance & deviation matrix (.xlsx + .docx) | §7 | MISSING |
+| P5.2 | Submittal pack: cover letter, TOC, cut sheets from `datasheet_document_id` + page ranges, deviation schedule, gap report | §7 | MISSING |
+| P5.3 | Traceability appendix + JSON sidecar | §7 | MISSING |
+| P5.4 | Template system with strict placeholder contract, hard-fail on unresolved, RTL runs | §7 | MISSING |
+| P5.5 | Output metadata embedding input hashes for byte-reproducibility | §7 | MISSING |
+| P5.6 | Quote workbook with the unit-price column left empty | §7 | **DONE** (the rest of the workbook's features are not) |
+
+## P6 — refresh, batching, cost, hardening
+
+| # | Deliverable | Spec | Status |
+|---|---|---|---|
+| P6.1 | §4.3 refresh as staging + diff + classification + human resolution, replacing the silent scheduled overwrite | §4.3 | MISSING — `CatalogRefreshJob` is the overwrite the spec corrects |
+| P6.2 | Staleness surfaced on verdicts | §6.5 | MISSING |
+| P6.3 | Batch API, prompt caching, cost tuning | §8 | MISSING |
+| P6.4 | Golden gates green in CI | §9 | MISSING |
+
+---
+
+## Doctrine violations to repair (not phase-gated — they contradict §0/§11 today)
+
+| # | Violation | Where | Rule |
+|---|---|---|---|
+| D1 | Price is built into an LLM prompt, and the model is asked to weigh "price competitiveness" | `LlmService.kt:594,609`; callers in `ProposalService` | rule 9 |
+| D2 | An LLM selects the product on an unbounded 0–100 scale | `ProposalService.selectBestAcceptance:137` | rules 1–3; §10 "replace" |
+| D3 | A web crawl writes `product_price` | `CrawlReconciler.upsertPrice:217` | rule 9, §4.1 |
+| D4 | The catalog prompt asks the LLM to emit prices | `LlmService.kt:358-365` | rule 9 |
+| D5 | Crawling-for-discovery (frontier, link discovery, LLM page classifier, headless renderer) | `service/crawl/` ~3,900 lines | §11 non-goal; §4.1 confines T5 to fetching a datasheet for a named MPN |
+| D6 | Pricing automation: a `CHEAPEST` proposal variant selected by price | `ProposalService.selectCheapest:157` | §11 non-goal |
+
+D5 is the largest and best-engineered subsystem in the repo. Deleting it is a product decision, not a technical
+one; the spec's position is that scraping is not a source of truth.
+
+## Tenancy
+
+`tenant_id` and row-level security are absent everywhere (§3 requires them on every table, and cross-tenant
+learning is contractually excluded). Retrofitting tenancy after the data model grows is far more expensive than
+doing it with P1.1 — so it belongs in P1, before `product_attribute` ships, not in a later phase.

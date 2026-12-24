@@ -1,0 +1,14 @@
+// Golden labels for page-spanning-table. Twelve rows, with 9.7 whole: its description is on page 2 and its
+// quantity on page 3, so a reader that treats a page as a unit splits it into two broken lines.
+{"line_no": "9.1", "class_name": "Gate Valve", "description": "Ductile iron gate valve, PN16, 80 mm", "qty": 14, "qty_unit": "No.", "attributes": {"diameter_mm": 80, "pressure_rating": "PN16", "material": "ductile iron"}}
+{"line_no": "9.2", "class_name": "Gate Valve", "description": "Ductile iron gate valve, PN16, 100 mm", "qty": 8, "qty_unit": "No.", "attributes": {"diameter_mm": 100, "pressure_rating": "PN16", "material": "ductile iron"}}
+{"line_no": "9.3", "class_name": "Butterfly Valve", "description": "Butterfly valve, wafer type, PN16, 150 mm", "qty": 6, "qty_unit": "No.", "attributes": {"diameter_mm": 150, "pressure_rating": "PN16"}}
+{"line_no": "9.4", "class_name": "Strainer", "description": "Y-strainer, cast iron, PN16, 80 mm", "qty": 10, "qty_unit": "No.", "attributes": {"diameter_mm": 80, "pressure_rating": "PN16", "material": "cast iron"}}
+{"line_no": "9.5", "class_name": "Non-Return Valve", "description": "Non-return valve, swing type, PN16, 100 mm", "qty": 8, "qty_unit": "No.", "attributes": {"diameter_mm": 100, "pressure_rating": "PN16"}}
+{"line_no": "9.6", "class_name": "Pressure Reducing Valve", "description": "Pressure reducing valve, 50 mm, set 4 bar", "qty": 4, "qty_unit": "No.", "attributes": {"diameter_mm": 50, "set_pressure_bar": 4}}
+{"line_no": "9.7", "class_name": "Flexible Bellows", "description": "Flexible rubber bellows, PN16, 150 mm, with limit rods and flanged ends to BS 4504", "qty": 6, "qty_unit": "No.", "attributes": {"diameter_mm": 150, "pressure_rating": "PN16", "standard": "BS 4504"}}
+{"line_no": "9.8", "class_name": "Air Release Valve", "description": "Air release valve, double orifice, 50 mm", "qty": 12, "qty_unit": "No.", "attributes": {"diameter_mm": 50}}
+{"line_no": "9.9", "class_name": "Thermometer", "description": "Dial thermometer, 100 mm, 0-120 C", "qty": 16, "qty_unit": "No.", "attributes": {"dial_size_mm": 100, "range_min_c": 0, "range_max_c": 120}}
+{"line_no": "9.10", "class_name": "Pressure Gauge", "description": "Dial pressure gauge, 100 mm, 0-16 bar", "qty": 20, "qty_unit": "No.", "attributes": {"dial_size_mm": 100, "range_max_bar": 16}}
+{"line_no": "9.11", "class_name": "Ball Valve", "description": "Brass ball valve, 25 mm", "qty": 60, "qty_unit": "No.", "attributes": {"diameter_mm": 25, "material": "brass"}}
+{"line_no": "9.12", "class_name": "Ball Valve", "description": "Brass ball valve, 40 mm", "qty": 35, "qty_unit": "No.", "attributes": {"diameter_mm": 40, "material": "brass"}}

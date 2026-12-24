@@ -1,0 +1,7 @@
+// Golden labels for arabic-indic-digits. Arabic-Indic numerals are digits: ٢٤ is 24, and ٢٫٥ is 2.5 (U+066B is
+// a decimal separator, not a thousands separator). line_no is normalised to Latin digits so reports collate.
+{"line_no": "5.1", "class_name": "MCCB", "description": "MCCB, 4 pole, 63 A", "qty": 24, "qty_unit": "عدد", "attributes": {"poles": 4, "rated_current_a": 63}}
+{"line_no": "5.2", "class_name": "MCCB", "description": "MCCB, 3 pole, 160 A", "qty": 6, "qty_unit": "عدد", "attributes": {"poles": 3, "rated_current_a": 160}}
+{"line_no": "5.3", "class_name": "Power Cable", "description": "Copper cable, 4 x 16 mm2", "qty": 250, "qty_unit": "متر", "attributes": {"cores": 4, "cross_section_mm2": 16, "conductor": "copper"}}
+{"line_no": "5.4", "class_name": "Luminaire", "description": "LED panel luminaire, 36 W", "qty": 120, "qty_unit": "عدد", "attributes": {"power_w": 36}}
+{"line_no": "5.5", "class_name": "Control Cable", "description": "Control cable, 2.5 mm2", "qty": 600, "qty_unit": "متر", "attributes": {"cross_section_mm2": 2.5}}

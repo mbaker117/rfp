@@ -15,16 +15,16 @@ No phase is "done" because its files exist.
 
 ## P0 — foundations (harness, router, telemetry)
 
-Exit: the harness runs end-to-end on a stub pipeline.
+Exit: the harness runs end-to-end on a stub pipeline. **Met** — see below.
 
 | # | Deliverable | Spec | Status |
 |---|---|---|---|
 | P0.1 | `llm_call` telemetry: tokens in/out, cost, latency, model, task, prompt version, cache reads | §3, §8.2 | **DONE** — `V14`, written by `ModelRouter`; cache hits are not calls; an unpriced model records null, never zero |
 | P0.2 | Model router: per-task routing table, budgets, fallback chain, escalation | §8.1, §5.3, rule 7 | **DONE** — `service/llm/`: `rfp.llm.routes` table, primary→fallback→escalation ladder, 2 attempts per rung with jittered backoff, `tender.budget_usd` breaker (`V15`) checked before each attempt |
-| P0.3 | `/fixtures` with the spec's synthetic nasties (merged cells, page-spanning tables, dittos, composites, "or approved equal", rotated scans, Arabic-Indic digits, mixed units, an injection attempt) | §9 | MISSING |
+| P0.3 | `/fixtures` with the spec's synthetic nasties (merged cells, page-spanning tables, dittos, composites, "or approved equal", rotated scans, Arabic-Indic digits, mixed units, stamps/watermarks, an injection attempt) | §9 | **DONE (synthetic half)** — 10 fixtures, documents declared in JSON and generated, golden labels in JSONL. The real anonymized tenders §9 also asks for are still missing and cannot be synthesised |
 | P0.4 | `/contracts` JSON Schemas for the Line, Product and Match contracts | §13A | **DONE** — draft 2020-12, `additionalProperties: false` throughout; `ContractSchemaTest` validates the spec's own Appendix A examples and asserts the rules bite (no span → reject, price on a Product → reject, `offered: null` → must be UNVERIFIABLE with a cause) |
-| P0.5 | Harness runner + metric computation (line coverage, field accuracy, top-1/3, review rate, verdict accuracy, false-confident rate, cost and wall-clock per tender) | §9 | MISSING |
-| P0.6 | CI running the harness on every PR touching prompts, models, retrieval or pipeline code, with regression gates | §9 | MISSING — no `.github/` at all |
+| P0.5 | Harness runner + metric computation (line coverage, field accuracy, top-1/3, review rate, verdict accuracy, false-confident rate, cost and wall-clock per tender) | §9 | **DONE (extraction half)** — line coverage, field accuracy, false-confident rate, cost and wall-clock, with gates and a committed baseline. Matching and verdict metrics (top-1/3, NOT_FOUND precision, verdict accuracy) wait for P3/P4, which is what produces matches to score |
+| P0.6 | CI running the harness on every PR touching prompts, models, retrieval or pipeline code, with regression gates | §9 | **DONE** — `.github/workflows/ci.yml`: backend suite (the gate is a test, so it runs locally too), frontend lint/test/build, and a Postgres job that applies the migrations and boots the app, which is the only check that the bean graph resolves |
 
 Note: the one-off `ModelComparison` test tool measures extraction coverage and cost per model. It is the seed of
 P0.5, not a substitute for it.
@@ -41,6 +41,36 @@ Two things P0.2 deliberately leaves open, because they are measurements rather t
 
 One gap P0.6 has to close: there is no Spring context test anywhere in the repo, so the bean graph is only
 verified by the application actually starting. The router adds four beans to it.
+
+
+### P0 exit criterion: met
+
+§10's exit for P0 is *"harness runs end-to-end on a stub pipeline"*. `HarnessTest` runs it: the fixtures load
+from `/fixtures`, the documents are built into real .xlsx/.docx/.pdf bytes, `StubPipeline` parses those bytes
+with the production `DocumentParsingService`, the §9 metrics are computed from what it produced, and the gates
+return a verdict. Nothing in that path is stubbed except the pipeline.
+
+The stub's numbers, which are the committed baseline:
+
+| | value | spec target |
+|---|---|---|
+| line coverage | 82.43% | ≥99% (§10 P2) |
+| field accuracy | 49.60% | "≥ target", to be set from real tenders |
+| false-confident | 96.43% | ≤2% (§9 headline) |
+| cost | $0 | — (no model call) |
+
+They are bad on purpose. The stub is a regex parser with no classifier, so nearly every line it answers is wrong
+in some field while being reported unflagged — which is exactly what a 96% false-confident rate should look like,
+and is the evidence that the metric is measuring something rather than reading 0% because nothing was checked.
+
+Two gates therefore run side by side, and the distinction matters: **`Gates`** holds the spec's absolute targets
+and is reported but cannot block yet — gating on a finished pipeline's numbers today would mean a permanently red
+build, which teaches a team to ignore the build. **`Baseline`** blocks: whatever the numbers are, they may not
+get worse, per fixture as well as in total. §9's "must not increase, ever" applies to the false-confident rate
+from this commit on.
+
+Re-baselining is deliberate: `HARNESS_REBASELINE=true mvn test -Dtest=HarnessGateTest` rewrites the file and the
+diff has to be committed and reviewed.
 
 ## P1 — catalog vertical slice
 

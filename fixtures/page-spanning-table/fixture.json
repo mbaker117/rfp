@@ -1,0 +1,48 @@
+{
+  "slug": "page-spanning-table",
+  "nasty": "page-spanning tables",
+  "notes": "One table over three pages. The column headings appear on page 1 only; pages 2 and 3 carry bare rows under a page header and a 'continued' note. A window-based reader that chunks per page sees pages 2 and 3 with no headings and cannot tell which column is the quantity - the known failure is reading the unit column as the quantity, or dropping the rows entirely. Worse, item 9.7 is split across the page 2/3 boundary: its description ends on page 2 and its quantity is on page 3, so a reader that treats a page as a unit produces a line with no quantity and a line with no description. The right answer is 12 rows, with 9.7 whole.",
+  "requires": [],
+  "document": {
+    "kind": "pdf",
+    "pages": [
+      {
+        "lines": [
+          "PROJECT: AMMAN COMMERCIAL TOWER - MECHANICAL BILL OF QUANTITIES",
+          "SECTION 9 - PIPEWORK AND FITTINGS                              Page 1 of 3",
+          "",
+          "Item      Description                                        Qty     Unit",
+          "-------------------------------------------------------------------------",
+          "9.1       Ductile iron gate valve, PN16, 80 mm               14      No.",
+          "9.2       Ductile iron gate valve, PN16, 100 mm              8       No.",
+          "9.3       Butterfly valve, wafer type, PN16, 150 mm          6       No.",
+          "9.4       Y-strainer, cast iron, PN16, 80 mm                 10      No."
+        ]
+      },
+      {
+        "lines": [
+          "SECTION 9 - PIPEWORK AND FITTINGS (continued)                  Page 2 of 3",
+          "",
+          "9.5       Non-return valve, swing type, PN16, 100 mm         8       No.",
+          "9.6       Pressure reducing valve, 50 mm, set 4 bar          4       No.",
+          "9.7       Flexible rubber bellows, PN16, 150 mm, with",
+          "          limit rods and flanged ends to BS 4504"
+        ]
+      },
+      {
+        "lines": [
+          "SECTION 9 - PIPEWORK AND FITTINGS (continued)                  Page 3 of 3",
+          "",
+          "                                                             6       No.",
+          "9.8       Air release valve, double orifice, 50 mm           12      No.",
+          "9.9       Thermometer, dial type, 100 mm, 0-120 C            16      No.",
+          "9.10      Pressure gauge, dial type, 100 mm, 0-16 bar        20      No.",
+          "9.11      Ball valve, brass, 25 mm                           60      No.",
+          "9.12      Ball valve, brass, 40 mm                           35      No.",
+          "",
+          "                                              END OF SECTION 9"
+        ]
+      }
+    ]
+  }
+}

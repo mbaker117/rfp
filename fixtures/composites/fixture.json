@@ -1,0 +1,24 @@
+{
+  "slug": "composites",
+  "nasty": "composites",
+  "notes": "Each of 6.1-6.3 asks for several distinct products in one priced row, which is how 'supply and install' lines are written. 6.1 is a panel plus the breakers inside it; 6.2 is a pump plus its starter plus its valves; 6.3 is a light fitting plus its driver plus its emergency pack. One row therefore maps to several products, and the quantity does not distribute evenly: 6.1 asks for one panel but twelve breakers, so multiplying the row quantity across the parts would order twelve panels. The composite flag is what stops that. 6.4 is a single product and must NOT be flagged composite - a pipeline that marks everything composite has learned nothing.",
+  "requires": [],
+  "document": {
+    "kind": "docx",
+    "paragraphs": [
+      "SECTION 6 - SUPPLY AND INSTALLATION",
+      "Prices shall include all materials, labour, testing and commissioning."
+    ],
+    "tables": [
+      {
+        "rows": [
+          ["Item", "Description", "Qty", "Unit"],
+          ["6.1", "Supply and install distribution board, 12 way, 250 A TPN, complete with 1 no. 250 A 4 pole incomer MCCB and 11 no. 63 A 4 pole outgoing MCCBs, busbar and enclosure IP54", "1", "Set"],
+          ["6.2", "Supply and install end suction centrifugal pump, 15 kW, 50 m3/h at 30 m head, complete with star-delta starter, suction and discharge isolating valves and non-return valve", "2", "Set"],
+          ["6.3", "Supply and install recessed LED downlight 18 W 3000K, complete with constant current driver and 3 hour emergency conversion pack", "85", "No."],
+          ["6.4", "Supply and install surface mounted LED batten, 1200 mm, 40 W, IP20", "60", "No."]
+        ]
+      }
+    ]
+  }
+}

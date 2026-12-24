@@ -1,0 +1,25 @@
+{
+  "slug": "or-approved-equal",
+  "nasty": "\"or approved equal\"",
+  "notes": "Whether an equivalent may be offered decides what the proposal is allowed to contain, and the tender says it in five different ways. 7.1 'or approved equal' and 7.2 'or equivalent approved' permit a substitute. 7.3 names three acceptable makes, which permits those three and no others. 7.4 says 'no substitution permitted' - the brand is mandatory, and offering an equivalent here is a non-compliant bid. 7.5 names a brand with no qualifier at all, which is the ambiguous case: Jordanian practice usually reads it as mandatory, but guessing is how a bid gets disqualified, so the right answer is to flag it rather than decide. The preamble paragraph grants a general equivalence right, which must NOT override 7.4's explicit prohibition - a document-level permission does not outrank a line-level refusal.",
+  "requires": [],
+  "document": {
+    "kind": "docx",
+    "paragraphs": [
+      "SECTION 7 - SWITCHGEAR",
+      "Where a manufacturer is named, equivalent products of equal or better specification may be submitted for the Engineer's approval unless stated otherwise against the item."
+    ],
+    "tables": [
+      {
+        "rows": [
+          ["Item", "Description", "Qty", "Unit"],
+          ["7.1", "Moulded case circuit breaker, 4 pole, 63 A, 25 kA, Schneider ComPacT NSX or approved equal", "24", "No."],
+          ["7.2", "Contactor, 3 pole, 25 A, 230 V coil, ABB AF range or equivalent approved", "40", "No."],
+          ["7.3", "Miniature circuit breaker, 1 pole, 16 A, 6 kA, type C - acceptable makes: Schneider, ABB, Siemens", "150", "No."],
+          ["7.4", "Earth leakage relay with toroid, 30 mA adjustable, Bender RCMA470 - no substitution permitted", "8", "No."],
+          ["7.5", "Surge protection device, type 2, 40 kA, Phoenix Contact VAL-MS", "6", "No."]
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "pipeline" : "stub-regex-v1",
+  "note" : "The stub pipeline (regex over the real parsed text, no LLM, no classifier). These numbers are deliberately poor: the gate is that they must not get WORSE, because the spec targets (99% line coverage, <=2% false-confident) describe a finished pipeline and gating on them today would mean a permanently red build. False-confident is 96% because the stub does not classify at all, so nearly every line it answers is wrong in at least one field while being reported without a flag - exactly the failure the metric exists to make visible. Raise these as P2 lands E1-E6; lowering any of them needs a reason in the PR.",
+  "lineCoveragePct" : 82.43,
+  "fieldAccuracyPct" : 49.6,
+  "falseConfidentPct" : 96.43,
+  "fixtures" : {
+    "arabic-indic-digits" : {
+      "lineCoveragePct" : 100.0,
+      "fieldAccuracyPct" : 37.93,
+      "falseConfidentPct" : 100.0,
+      "foundLines" : 5
+    },
+    "composites" : {
+      "lineCoveragePct" : 83.33,
+      "fieldAccuracyPct" : 48.15,
+      "falseConfidentPct" : 100.0,
+      "foundLines" : 4
+    },
+    "dittos" : {
+      "lineCoveragePct" : 100.0,
+      "fieldAccuracyPct" : 39.53,
+      "falseConfidentPct" : 100.0,
+      "foundLines" : 5
+    },
+    "injection-attempt" : {
+      "lineCoveragePct" : 54.55,
+      "fieldAccuracyPct" : 50.0,
+      "falseConfidentPct" : 100.0,
+      "foundLines" : 5
+    },
+    "merged-cells" : {
+      "lineCoveragePct" : 57.14,
+      "fieldAccuracyPct" : 58.33,
+      "falseConfidentPct" : 100.0,
+      "foundLines" : 3
+    },
+    "mixed-units" : {
+      "lineCoveragePct" : 100.0,
+      "fieldAccuracyPct" : 49.21,
+      "falseConfidentPct" : 90.0,
+      "foundLines" : 10
+    },
+    "or-approved-equal" : {
+      "lineCoveragePct" : 85.71,
+      "fieldAccuracyPct" : 59.52,
+      "falseConfidentPct" : 100.0,
+      "foundLines" : 5
+    },
+    "page-spanning-table" : {
+      "lineCoveragePct" : 100.0,
+      "fieldAccuracyPct" : 43.42,
+      "falseConfidentPct" : 91.67,
+      "foundLines" : 12
+    },
+    "stamps-watermarks" : {
+      "lineCoveragePct" : 72.73,
+      "fieldAccuracyPct" : 65.12,
+      "falseConfidentPct" : 100.0,
+      "foundLines" : 7
+    }
+  }
+}

@@ -93,6 +93,7 @@ service/
   LlmClient.kt / AnthropicLlmClient.kt / OpenAiLlmClient.kt   @ConditionalOnProperty on rfp.llm.provider
   LlmService.kt              all prompts + JSON parsing + response-size guards
   llm/                       model router: routes, client factory, budget breaker, call telemetry
+harness/      evaluation harness: fixture loader + document generator, §9 metrics, gates, baseline, stub pipeline
   DocumentParsingService.kt  PDF/Word/Excel → text
   CatalogIngestService.kt    catalog file → products (@Async)
   TenderExtractionService.kt tender file → lines, then chains to matching (@Async)
@@ -156,6 +157,21 @@ Re-running match is an upsert keyed on `match_result.line_id` (unique), and `mat
   - **The cost breaker** (§5.3). `BudgetGuard` is checked **before** each attempt against `llm_call`: 80% warns once, 100% throws `BudgetExceededException` and the run delivers what it has. A tender's ceiling is its own `tender.budget_usd` column (`V15`, default $3); `rfp.llm.catalog-budget-usd` is the import ceiling and is 0 (off) until a number is measured. A budget failure is never retried and never falls back — no other model is cheaper.
   - **Telemetry**, per attempt, including failures — the router is the only thing that knows which model actually answered after a fallback.
 - `ModelComparison` (test tool, runs only with `RFP_MODEL_COMPARE` set, see its header) extracts the same catalog pages with several models — Anthropic or OpenAI — through the production prompt and continuation loop, and records products, calls and token usage per model, so coverage and cost can be compared before switching `RFP_LLM_MODEL`.
+
+
+### Evaluation harness (`com.rfp.harness`, `/fixtures`, `/contracts`)
+
+The spec makes the harness central — §10: *phases are gated by harness numbers, not vibes* — so it is production code, not a test utility, and runs on every build.
+
+`HarnessRunner.run(pipeline)` loads every fixture from `/fixtures`, builds its document, runs it through a `HarnessPipeline`, and computes the §9 metrics. `StubPipeline` is the P0 implementation: regex over the real parsed text, no LLM, no classifier — deliberately bad, so the metrics have a spread to report and the gates are seen to fail as well as pass. Swap in the real extraction by implementing `HarnessPipeline`.
+
+**Fixtures are declared, not committed as binaries.** `fixtures/<slug>/fixture.json` holds the rows, merges, page text and watermarks; `FixtureDocuments` builds the real .xlsx/.docx/.pdf deterministically into `target/harness/`. A committed binary would be unreviewable, and the difficulty *is* the fixture. Unknown keys in `fixture.json` are fatal (`FAIL_ON_UNKNOWN_PROPERTIES`): a camelCase `imageOnly` once defaulted silently to false, so the "scan" quietly kept its text layer and the OCR guard passed on a flag that had been dropped.
+
+**Two things in the metrics carry weight.** `skip_reason` labels the rows that *should* be ignored — §9 counts a source row as accounted for when extracted **or explicitly skipped**, so without labelled skips a pipeline that drops a real line and one that ignores a heading score identically. And `requires` (`rotated-scan` declares `ocr`) makes a fixture **unsupported** rather than failed, excluded from every aggregate: a fixture red every run is a number people tune around.
+
+**Two gates, different jobs.** `Gates` holds the spec's absolute targets (99% coverage, ≤2% false-confident) and is reported but cannot block while the pipeline is a stub. `Baseline` (`fixtures/baseline.json`) blocks: the numbers may not get worse, per fixture as well as in total, which is §9's "must not increase, ever". `HarnessGateTest` is an ordinary test, so a regression fails a local `mvn test` as well as CI. Re-baseline deliberately with `HARNESS_REBASELINE=true` and commit the diff.
+
+**CI** (`.github/workflows/ci.yml`) runs the backend suite, the frontend lint/test/build, and a Postgres job that applies the migrations and boots the application — the only check that the Spring bean graph resolves and that `ddl-auto: validate` agrees with the migrations. A 401 from `/actuator/health` counts as up; loosening production security for CI would be the wrong trade.
 
 ### Auth
 

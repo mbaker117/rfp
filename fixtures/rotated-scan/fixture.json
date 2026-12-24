@@ -1,0 +1,33 @@
+{
+  "slug": "rotated-scan",
+  "nasty": "rotated scans",
+  "notes": "Page 1 is a real scan: the content is a bitmap and the page carries NO text layer at all, so PDFBox returns an empty string for it. Page 2 has a text layer but is rotated 270 degrees, which is what a page fed sideways through a scanner looks like once someone has added OCR badly. This fixture is expected to be UNSUPPORTED, not failed: the pipeline has no OCR, so declaring requires: [\"ocr\"] is what keeps the harness honest. A fixture scored as a failure would look like a regression every run and would be tuned around; scored as unsupported it stays a visible roadmap item with the labels already written, so the day OCR lands it starts scoring without anyone writing labels under time pressure.",
+  "requires": ["ocr"],
+  "document": {
+    "kind": "pdf",
+    "pages": [
+      {
+        "image_only": true,
+        "lines": [
+          "IRBID DISTRICT HOSPITAL - MEDICAL GAS BILL OF QUANTITIES",
+          "SECTION 11 - MEDICAL GAS OUTLETS",
+          "",
+          "Item   Description                                  Qty   Unit",
+          "11.1   Oxygen outlet, BS 5682, flush mounted        64    No.",
+          "11.2   Medical air 4 bar outlet, BS 5682            48    No.",
+          "11.3   Vacuum outlet, BS 5682, flush mounted        52    No.",
+          "11.4   Nitrous oxide outlet, BS 5682                12    No."
+        ]
+      },
+      {
+        "rotation": 270,
+        "lines": [
+          "SECTION 11 - MEDICAL GAS OUTLETS (continued)",
+          "",
+          "11.5   Area valve service unit, 2 gas, with gauges  8     No.",
+          "11.6   Medical gas alarm panel, 4 gas, addressable  4     No."
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+// Golden labels for mixed-units. Every value is in the canonical unit: 4 in and 100 mm must come out equal,
+// and a dual rating (4.6) is not resolved to a single number because that would invent a requirement.
+{"line_no": "4.1", "class_name": "Steel Pipe", "description": "Galvanised steel pipe, 4 in, Schedule 40", "qty": 60, "qty_unit": "m", "attributes": {"diameter_mm": 101.6, "schedule": "40", "material": "galvanised steel"}}
+{"line_no": "4.2", "class_name": "Steel Pipe", "description": "Galvanised steel pipe, 100 mm, Schedule 40", "qty": 45, "qty_unit": "m", "attributes": {"diameter_mm": 100, "schedule": "40", "material": "galvanised steel"}}
+{"line_no": "4.3", "class_name": "Duct Fan", "description": "Inline duct fan, 600 CFM at 0.5 in w.g.", "qty": 8, "qty_unit": "No.", "attributes": {"airflow_m3h": 1019.4, "static_pressure_pa": 124.5}}
+{"line_no": "4.4", "class_name": "Copper Pipe", "description": "Copper pipe, 1 1/2 in, Type L", "qty": 30, "qty_unit": "m", "attributes": {"diameter_mm": 38.1, "type": "L", "material": "copper"}}
+{"line_no": "4.5", "class_name": "Duct Fan", "description": "Axial fan, 1020 m3/h, 125 Pa", "qty": 4, "qty_unit": "No.", "attributes": {"airflow_m3h": 1020, "static_pressure_pa": 125}}
+{"line_no": "4.6", "class_name": "Circulation Pump", "description": "Circulation pump, 115/230 V, single phase", "qty": 2, "qty_unit": "No.", "attributes": {"voltage_v": "115/230", "phase": 1}, "requires_human_review": true}
+{"line_no": "4.7", "class_name": "Control Cable", "description": "Control cable, 12 AWG, 600 V", "qty": 200, "qty_unit": "m", "attributes": {"cross_section_mm2": 3.31, "voltage_v": 600}}
+{"line_no": "4.8", "class_name": "Control Cable", "description": "Control cable, 4 mm2, 600 V", "qty": 150, "qty_unit": "m", "attributes": {"cross_section_mm2": 4, "voltage_v": 600}}
+{"line_no": "4.9", "class_name": "Thermostat", "description": "Immersion thermostat, 40 to 180 F", "qty": 6, "qty_unit": "No.", "attributes": {"range_min_c": 4.4, "range_max_c": 82.2}}
+{"line_no": "4.10", "class_name": "Thermostat", "description": "Immersion thermostat, 5 to 82 C", "qty": 6, "qty_unit": "No.", "attributes": {"range_min_c": 5, "range_max_c": 82}}

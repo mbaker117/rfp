@@ -81,6 +81,21 @@ class TenderInterpreterTest {
     }
 
     @Test
+    fun `when the budget runs out, what was read is kept and the rest is listed as open`() {
+        val rows = listOf(row(1, "1.1", "MCCB a"), row(2, "1.2", "MCCB b"), prose(3, "SECTION 2"), row(4, "2.1", "MCCB c", "9"))
+        var calls = 0
+        val result = TenderInterpreter(classes, windowRows = 1).interpret(TenderStructure("xlsx", rows)) { _, _ ->
+            if (++calls > 1) throw com.rfp.service.llm.BudgetExceededException(BigDecimal("3.01"), BigDecimal("3.00"), "tender 1")
+            LlmResponse("""{"lines":[{"rows":[1],"class":"MCCB","description":"MCCB a"}]}""", false)
+        }
+
+        assertThat(calls).isEqualTo(2)
+        assertThat(result.lines.map { it.lineNo to it.needsReview }).containsExactly("1.1" to false, "1.2" to true, "2.1" to true)
+        assertThat(result.lines.last().qty?.value).isEqualByComparingTo("9")
+        assertThat(result.issues.single { it.kind == ExtractionIssue.Kind.BUDGET_EXHAUSTED }.message).contains("$3.00", "3 rows")
+    }
+
+    @Test
     fun `windows end before an item starts, never inside one`() {
         val rows = listOf(row(1, "1.1", "a"), row(2, "1.2", "b"), prose(3, "more of b"), row(4, "1.3", "c"))
         assertThat(TenderInterpreter(classes, windowRows = 2).windows(rows)).containsExactly(0..0, 1..2, 3..3)

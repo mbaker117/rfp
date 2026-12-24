@@ -205,7 +205,7 @@ Exit: line coverage ≥99% on 3 real BOQs; field accuracy at target; review rate
 | P2.4 | E1 triage per page | §5.1 | **DONE** — the format is read from the bytes; each PDF page goes to the text parser or is listed for vision, garbled text layers included |
 | P2.5 | E5 targeted re-verification of low-confidence fields against the anchored region | §5.1 | MISSING |
 | P2.6 | E6 review routing: flagged lines, side-by-side crop, bulk accept, write-back as `provenance='human'` | §5.1 | MISSING |
-| P2.7 | §5.3 cost guards: `tender.budget_usd`, 80% alert, 100% stop, partial delivery | §5.3 | MISSING |
+| P2.7 | §5.3 cost guards: `tender.budget_usd`, 80% alert, 100% stop, partial delivery | §5.3 | **DONE** — window answers cached (V23), a spent budget keeps what was read and lists the rest as open lines, spend shown in `extraction_report`. The 80% alert is a log line only |
 | P2.8 | Windowed reading of the whole document, no truncation | §5.1 | **DONE** (PR #14) |
 | P2.9 | Word tables read, not dropped | §5.1 E2 | **DONE** (PR #14) |
 

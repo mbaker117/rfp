@@ -31,6 +31,8 @@ data class ClassAlias(
     val tenantId: UUID = com.rfp.tenancy.TenantContext.DEFAULT,
     val alias: String,
     val classId: Long,
+    /** Whose catalog the alias was learned from; null only for one a person confirmed, which applies to every supplier (V21). */
+    val supplierId: Long? = null,
     @Convert(converter = ClassAliasSourceConverter::class)
     @Column(nullable = false)
     val source: Source,

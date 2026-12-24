@@ -56,7 +56,7 @@ class ClassMatcherTest {
 
     @Test
     fun `another spelling of a class is filed under it, and remembered`() {
-        val match = matcher.match("Motor, AC", listOf("Motor 1 HP"))!!
+        val match = matcher.match(5, "Motor, AC", listOf("Motor 1 HP"))!!
 
         assertThat(match.productClass).isEqualTo(motor)
         assertThat(match.method).isEqualTo(ClassResolver.Method.EMBEDDING)
@@ -64,14 +64,14 @@ class ClassMatcherTest {
         verify(exactly = 0) { llm.selectClass(any(), any(), any()) }
 
         embedded.clear()
-        assertThat(matcher.match("MOTOR - AC", emptyList())!!.method).isEqualTo(ClassResolver.Method.ALIAS)
+        assertThat(matcher.match(5, "MOTOR - AC", emptyList())!!.method).isEqualTo(ClassResolver.Method.ALIAS)
         assertThat(embedded).isEmpty()
     }
 
     @Test
     fun `a name between two classes is a model's choice from the list`() {
         every { llm.selectClass(any(), any(), any()) } answers { thirdArg<List<String>>().indexOf("Fuse") }
-        val match = matcher.match("Fused motor", emptyList())!!
+        val match = matcher.match(5, "Fused motor", emptyList())!!
         assertThat(match.productClass).isEqualTo(fuse)
         assertThat(match.method).isEqualTo(ClassResolver.Method.SELECTED)
         assertThat(aliases.single().source).isEqualTo(ClassAlias.Source.SELECTED)
@@ -79,25 +79,25 @@ class ClassMatcherTest {
 
     @Test
     fun `a class the catalog does not have is not forced into the nearest one`() {
-        assertThat(matcher.match("Office chair", emptyList())).isNull()
+        assertThat(matcher.match(5, "Office chair", emptyList())).isNull()
         assertThat(aliases).isEmpty()
     }
 
     @Test
     fun `centroids are computed once, and again only for a class that changed or another model`() {
-        matcher.match("Office chair", emptyList())
+        matcher.match(5, "Office chair", emptyList())
         assertThat(embedded).contains("AC Motor", "Fuse")
         embedded.clear()
-        matcher.match("Office chair", emptyList())
+        matcher.match(5, "Office chair", emptyList())
         assertThat(embedded).containsExactly("Office chair")
 
         embedded.clear()
         every { productRepo.sampleNamesByClass(any(), any()) } returns emptyList()
-        matcher.match("Office chair", emptyList())
+        matcher.match(5, "Office chair", emptyList())
         assertThat(embedded).containsExactly("AC Motor", "Office chair")
 
         every { embeddings.model() } returns "model-b"
-        matcher.match("Office chair", emptyList())
+        matcher.match(5, "Office chair", emptyList())
         assertThat(stored.map { it.model to it.classId }).containsExactlyInAnyOrder(
             "model-a" to 1L, "model-a" to 2L, "model-b" to 1L, "model-b" to 2L)
     }
@@ -105,16 +105,36 @@ class ClassMatcherTest {
     @Test
     fun `without a server, or with one that fails, the import goes on as before`() {
         every { embeddings.configured } returns false
-        assertThat(matcher.match("Motor, AC", emptyList())).isNull()
+        assertThat(matcher.match(5, "Motor, AC", emptyList())).isNull()
         every { embeddings.configured } returns true
         every { embeddings.model() } throws java.io.IOException("connection refused")
-        assertThat(matcher.match("Motor, AC", emptyList())).isNull()
+        assertThat(matcher.match(5, "Motor, AC", emptyList())).isNull()
         verify(exactly = 0) { llm.selectClass(any(), any(), any()) }
     }
 
     @Test
     fun `a model that cannot answer is an abstention`() {
         every { llm.selectClass(any(), any(), any()) } throws RuntimeException("503")
-        assertThat(matcher.match("Fused motor", emptyList())).isNull()
+        assertThat(matcher.match(5, "Fused motor", emptyList())).isNull()
+    }
+
+    @Test
+    fun `what one supplier's catalog taught does not apply to another's, but a person's decision does`() {
+        // A misleading file filed "circuit breaker" under Fuse for supplier 5.
+        aliases += ClassAlias(alias = "circuit breaker", classId = 2, supplierId = 5, source = ClassAlias.Source.SELECTED, confidence = 0.75f)
+        every { embeddings.configured } returns false
+
+        assertThat(matcher.match(5, "Circuit Breaker", emptyList())!!.productClass).isEqualTo(fuse)
+        assertThat(matcher.match(6, "Circuit Breaker", emptyList())).isNull()
+
+        aliases += ClassAlias(alias = "circuit breaker", classId = 1, source = ClassAlias.Source.HUMAN, confidence = 1f)
+        assertThat(matcher.match(6, "Circuit Breaker", emptyList())!!.productClass).isEqualTo(motor)
+        assertThat(matcher.match(5, "Circuit Breaker", emptyList())!!.productClass).isEqualTo(motor)
+    }
+
+    @Test
+    fun `a learned alias records whose catalog it came from`() {
+        matcher.match(5, "Motor, AC", listOf("Motor 1 HP"))
+        assertThat(aliases.single().supplierId).isEqualTo(5)
     }
 }

@@ -40,16 +40,25 @@ open class ClassMatcher(
     data class Match(val productClass: ProductClass, val confidence: Float, val method: ClassResolver.Method)
 
     /**
+     * The aliases an import for [supplierId] may rely on: a person's, and those learned from this supplier's own
+     * catalogs. A decision based on one supplier's file never speaks for another's, since the file is untrusted. A
+     * person's alias comes last here so that it wins over a machine's for the same name.
+     */
+    private fun aliasesFor(supplierId: Long): Map<String, ClassAlias> = aliasRepo.findAll()
+        .filter { it.source == ClassAlias.Source.HUMAN || it.supplierId == supplierId }
+        .sortedBy { it.source == ClassAlias.Source.HUMAN }
+        .associateBy { it.alias }
+
+    /**
      * The existing class that [className] is another name for, or null when it is a class of its own.
      *
      * @param sampleProducts names of products filed under it, which say more about a class than its name does
      */
-    open fun match(className: String, sampleProducts: List<String>, attributeNames: Collection<String> = emptyList()): Match? {
+    open fun match(supplierId: Long, className: String, sampleProducts: List<String>, attributeNames: Collection<String> = emptyList()): Match? {
         val classes = classRepo.findAll()
         if (classes.isEmpty()) return null
         val byId = classes.associateBy { it.id }
-        val aliases = aliasRepo.findAll().associate { it.alias to it }
-        aliases[ClassResolver.normalize(className)]?.let { alias ->
+        aliasesFor(supplierId)[ClassResolver.normalize(className)]?.let { alias ->
             byId[alias.classId]?.let { return Match(it, alias.confidence, ClassResolver.Method.ALIAS) }
         }
         if (!embeddings.configured) return null
@@ -72,7 +81,7 @@ open class ClassMatcher(
         ).resolve(className, attributeNames)
 
         val chosen = resolution.classId?.let { byId[it] } ?: return null
-        remember(className, chosen, resolution)
+        remember(supplierId, className, chosen, resolution)
         log.info("Class '{}' is filed under '{}' ({}, {})", className, chosen.name, resolution.method, resolution.confidence)
         return Match(chosen, resolution.confidence, resolution.method)
     }
@@ -111,7 +120,7 @@ open class ClassMatcher(
         return classes.mapNotNull { c -> (fresh[c.id] ?: stored[c.id])?.let { c.id to it.centroid } }.toMap()
     }
 
-    private fun remember(className: String, chosen: ProductClass, resolution: ClassResolver.Resolution) {
+    private fun remember(supplierId: Long, className: String, chosen: ProductClass, resolution: ClassResolver.Resolution) {
         val source = when (resolution.method) {
             ClassResolver.Method.EMBEDDING -> ClassAlias.Source.EMBEDDING
             ClassResolver.Method.SELECTED -> ClassAlias.Source.SELECTED
@@ -119,7 +128,7 @@ open class ClassMatcher(
             ClassResolver.Method.ALIAS, ClassResolver.Method.UNRESOLVED -> return
         }
         try {
-            aliasRepo.save(ClassAlias(alias = ClassResolver.normalize(className), classId = chosen.id, source = source, confidence = resolution.confidence))
+            aliasRepo.save(ClassAlias(alias = ClassResolver.normalize(className), classId = chosen.id, supplierId = supplierId, source = source, confidence = resolution.confidence))
         } catch (_: DataIntegrityViolationException) { /* resolved at the same moment by another import */ }
     }
 

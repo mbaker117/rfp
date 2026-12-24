@@ -80,9 +80,9 @@ class LineVerifier(classes: List<KnownClass>, private val floor: Double) {
         if (first !is BigDecimal) return squeeze(first.toString()) == squeeze(value.asText())
 
         val number = if (value.isNumber) value.asDouble() else SpecNumbers.parse(ValueNormalizer.latinDigits(value.asText())) ?: Grounding.numberWord(value.asText()) ?: return false
-        if (!Grounding.statesNumber(number, span)) return false
+        if (!number.isFinite() || !Grounding.statesNumber(number, span)) return false
         val high = question.attribute?.valueHi
-        if (high != null && answer["value_hi"]?.takeIf { it.isNumber }?.decimalValue()?.compareTo(high) != 0) return false
+        if (high != null && Quantities.of(answer["value_hi"])?.compareTo(high) != 0) return false
         val unit = question.attribute?.unit
         val said = answer["unit"]?.takeIf { it.isTextual }?.asText()?.takeIf { it.isNotBlank() }
         val converted = if (unit != null && said != null) Units.convert(number, said, unit) ?: return false else number

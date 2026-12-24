@@ -92,4 +92,20 @@ class SourceCropRendererTest {
         val image = javax.imageio.ImageIO.read(java.io.ByteArrayInputStream(SourceCropRenderer().crop(pdf, """{"page":1}""")!!))
         assertThat(maxOf(image.width, image.height)).isLessThanOrEqualTo(3_601)
     }
+
+    @Test
+    fun `a page with a picture that claims to be gigantic is not drawn, even inside a form`() {
+        fun pdf(nested: Boolean) = org.apache.pdfbox.pdmodel.PDDocument().use { document ->
+            val page = org.apache.pdfbox.pdmodel.PDPage().also(document::addPage)
+            val small = org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory.createFromImage(document, java.awt.image.BufferedImage(2, 2, java.awt.image.BufferedImage.TYPE_INT_RGB))
+            small.cosObject.setInt(org.apache.pdfbox.cos.COSName.WIDTH, 60_000)
+            small.cosObject.setInt(org.apache.pdfbox.cos.COSName.HEIGHT, 60_000)
+            val resources = org.apache.pdfbox.pdmodel.PDResources().also { it.add(small) }
+            page.resources = if (!nested) resources else org.apache.pdfbox.pdmodel.PDResources().also {
+                it.add(org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject(document).also { form -> form.resources = resources })
+            }
+            java.io.ByteArrayOutputStream().also { document.save(it) }.toByteArray()
+        }
+        listOf(false, true).forEach { assertThat(SourceCropRenderer().crop(pdf(it), """{"page":1}""")).describedAs("nested=%s", it).isNull() }
+    }
 }

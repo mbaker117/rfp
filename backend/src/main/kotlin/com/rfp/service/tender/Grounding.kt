@@ -79,7 +79,7 @@ object Grounding {
 
     private fun squeeze(text: String) = normalize(text).filter { it.isLetterOrDigit() }
 
-    private fun same(a: Double, b: Double) = abs(a - b) <= maxOf(abs(a), abs(b)) * 1e-6
+    private fun same(a: Double, b: Double) = a.isFinite() && b.isFinite() && abs(a - b) <= maxOf(abs(a), abs(b)) * 1e-6
 
     private fun distance(a: String, b: String, limit: Int): Int {
         var previous = IntArray(b.length + 1) { it }

@@ -99,7 +99,7 @@ object WindowAnswerParser {
     private fun attribute(node: JsonNode): LineAttribute? {
         val value: Any = node["value"]?.let {
             when {
-                it.isNumber -> it.decimalValue()
+                it.isNumber -> Quantities.of(it)
                 it.isBoolean -> it.asBoolean()
                 it.isTextual && it.asText().isNotBlank() -> it.asText().trim()
                 else -> null
@@ -120,9 +120,9 @@ object WindowAnswerParser {
         ?.map { it.takeIf { n -> n.isInt }?.asInt() ?: return null }?.distinct()?.takeIf { it.isNotEmpty() }
 
     private fun JsonNode.text(field: String): String? = this[field]?.takeIf { it.isTextual || it.isNumber }?.asText()?.trim()?.ifEmpty { null }
-    private fun JsonNode.number(field: String): BigDecimal? = this[field]?.let { n ->
-        if (n.isNumber) n.decimalValue() else n.takeIf { it.isTextual }?.asText()?.replace(",", "")?.trim()?.toBigDecimalOrNull()
-    }
+    private fun JsonNode.number(field: String): BigDecimal? = Quantities.sane(this[field]?.let { n ->
+        if (n.isNumber) Quantities.of(n) else n.takeIf { it.isTextual }?.asText()?.replace(",", "")?.trim()?.toBigDecimalOrNull()
+    })
     /** An answer that states no confidence has claimed none, so it does not count as certain. */
     private fun JsonNode.confidence(): Double = this["confidence"]?.takeIf { it.isNumber }?.asDouble()?.coerceIn(0.0, 1.0) ?: 0.0
     private fun <T : Any> JsonNode.list(field: String, each: (JsonNode) -> T?): List<T> =

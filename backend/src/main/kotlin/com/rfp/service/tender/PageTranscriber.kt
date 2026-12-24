@@ -4,11 +4,11 @@ import com.fasterxml.jackson.databind.json.JsonMapper
 import com.rfp.service.LlmImage
 import com.rfp.service.LlmResponse
 import com.rfp.service.LlmService
+import com.rfp.service.catalog.PageRenderer
 import com.rfp.service.llm.BudgetExceededException
 import com.rfp.service.llm.NoVisionModelException
 import org.apache.pdfbox.pdmodel.PDDocument
 import org.apache.pdfbox.rendering.ImageType
-import org.apache.pdfbox.rendering.PDFRenderer
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import java.awt.image.BufferedImage
@@ -50,6 +50,8 @@ class PageTranscriber(private val llmService: LlmService, private val cache: Cac
     } catch (e: BudgetExceededException) {
         // The rest of the document may still have been read; the interpreter reports the budget itself.
         PageScan.Failed("the tender's budget ran out")
+    } catch (e: PageRenderer.TooLargeException) {
+        PageScan.Failed("a picture on the page is too large")
     } catch (e: NoVisionModelException) {
         log.warn("Page {}: {}", page, e.message)
         PageScan.Failed("the configured model cannot read pictures")
@@ -125,10 +127,9 @@ class PageTranscriber(private val llmService: LlmService, private val cache: Cac
             cells.map { GridRow(it, RowAnchor(page = page), fromImage = true) }
 
         fun render(document: PDDocument, page: Int, part: Part = Part.WHOLE): LlmImage {
-            val box = document.getPage(page - 1).cropBox
             // Site plans and other very large sheets would otherwise render to hundreds of megapixels.
-            val dpi = minOf(if (part == Part.WHOLE) DPI else DPI_HALF, MAX_SIDE * 72f / maxOf(box.width, box.height))
-            val whole = PDFRenderer(document).renderImageWithDPI(page - 1, dpi, ImageType.GRAY)
+            val dpi = PageRenderer.dpiFor(document, page, if (part == Part.WHOLE) DPI else DPI_HALF, MAX_SIDE)
+            val whole = PageRenderer.render(document, page, dpi, ImageType.GRAY)
             val top = (whole.height * part.from).toInt()
             val image = whole.getSubimage(0, top, whole.width, (whole.height * part.to).toInt().coerceIn(top + 1, whole.height) - top)
             val png = encode(image, "png")

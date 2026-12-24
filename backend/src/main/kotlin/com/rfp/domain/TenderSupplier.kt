@@ -6,6 +6,9 @@ import jakarta.persistence.*
 data class TenderSupplier(
     @EmbeddedId
     val id: TenderSupplierId,
+    /** Spec section 3: every tenant-scoped row carries its tenant; Hibernate filters reads and populates writes. */
+    @org.hibernate.annotations.TenantId
+    val tenantId: java.util.UUID = com.rfp.tenancy.TenantContext.DEFAULT,
     @ManyToOne(fetch = FetchType.LAZY)
     @MapsId("tenderId")
     @JoinColumn(name = "tender_id")

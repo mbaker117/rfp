@@ -7,6 +7,9 @@ import java.time.Instant
 data class Supplier(
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
     val id: Long = 0,
+    /** Spec section 3: every tenant-scoped row carries its tenant; Hibernate filters reads and populates writes. */
+    @org.hibernate.annotations.TenantId
+    val tenantId: java.util.UUID = com.rfp.tenancy.TenantContext.DEFAULT,
     val name: String,
     val officialWebsite: String? = null,
     val contactEmail: String? = null,

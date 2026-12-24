@@ -175,7 +175,7 @@ open class CatalogReviewService(
 
     private companion object {
         /** Only a value that is entirely a number is stored as one; see applyAsHuman. */
-        val WHOLLY_NUMERIC = Regex("""-?[0-90660-066906F0-06F9]+([.,066B][0-90660-066906F0-06F9]+)?""")
+        val WHOLLY_NUMERIC = Regex("""-?[0-9\u0660-\u0669\u06F0-\u06F9]+([.,\u066B][0-9\u0660-\u0669\u06F0-\u06F9]+)?""")
 
         /** A page a reviewer can actually work through; a thousand rows at once is a list nobody reads. */
         const val MAX_PAGE = 200

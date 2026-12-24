@@ -1,7 +1,7 @@
 package com.rfp.service
 
 import org.springframework.beans.factory.annotation.Value
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 
@@ -20,7 +20,9 @@ class JudgmentLlmClient(val client: LlmClient)
  * [LlmService] uses the main client for everything.
  */
 @Configuration
-@ConditionalOnProperty(name = ["rfp.llm.judgment.provider"])
+// Not @ConditionalOnProperty: that counts a blank value as present, and application.yml always supplies one, so the
+// default configuration would refuse to start.
+@ConditionalOnExpression("!'\${rfp.llm.judgment.provider:}'.isBlank()")
 class JudgmentLlmConfig {
 
     @Bean

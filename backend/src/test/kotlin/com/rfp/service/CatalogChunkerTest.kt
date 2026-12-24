@@ -46,4 +46,16 @@ class CatalogChunkerTest {
 
         assertThat(chunks.map { it.length }).containsExactly(100, 100, 50)
     }
+
+    @Test
+    fun `each chunk knows the pages it came from`() {
+        val page = "p".repeat(40)
+        val text = listOf(page, "", page, page, "q".repeat(150)).joinToString("\u000C")
+
+        val chunks = CatalogChunker.chunkWithPages(text, 100)
+
+        // The blank second page still counts: page numbers have to match the file, not the text that was kept.
+        assertThat(chunks.map { it.pages }).containsExactly(1..3, 4..4, 5..5, 5..5)
+        assertThat(chunks.map { it.text }).isEqualTo(CatalogChunker.chunk(text, 100))
+    }
 }

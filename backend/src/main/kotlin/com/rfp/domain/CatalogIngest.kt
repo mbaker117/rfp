@@ -20,5 +20,7 @@ data class CatalogIngest(
     val itemsFound: Int? = null,
     val startedAt: Instant? = null,
     val finishedAt: Instant? = null,
-    val stepLog: String? = null
+    val stepLog: String? = null,
+    /** The registered source file this run read (§4.2 A1), so its values' anchors resolve to real bytes. */
+    val documentId: Long? = null
 )

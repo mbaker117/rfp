@@ -20,9 +20,13 @@ services:
   # default anywhere in the code, so a missing rfp.docling.base-url reaches nothing rather than quietly reaching
   # someone else's service.
   docling:
-    image: ghcr.io/docling-project/docling-serve:latest
+    # Pinned: DoclingClient was verified against this version's output, down to where its boxes are measured from.
+    # The CPU build, which needs no GPU and is a fraction of the size.
+    image: ghcr.io/docling-project/docling-serve-cpu:v1.43.0
     environment:
       DOCLING_SERVE_ENABLE_UI: "false"
+      # The image defaults to 4 threads, and a dense catalog page takes 30 seconds or more even with 10.
+      OMP_NUM_THREADS: ${DOCLING_THREADS:-8}
     ports:
       - "5001:5001"
     healthcheck:
@@ -48,6 +52,12 @@ services:
       RFP_LLM_PROVIDER: ${RFP_LLM_PROVIDER:-anthropic}
       RFP_LLM_API_KEY: ${RFP_LLM_API_KEY:-}
       RFP_LLM_MODEL: ${RFP_LLM_MODEL:-claude-sonnet-4-6}
+      # Not a depends_on: the backend works without Docling, anchoring values to pages instead of cells.
+      RFP_DOCLING_BASE_URL: http://docling:5001
+      RFP_DOCUMENTS_DIR: /data/documents
+    volumes:
+      # The files every source anchor points into; without a volume they are lost with the container.
+      - documents:/data/documents
 
   frontend:
     build:
@@ -60,4 +70,5 @@ services:
       - backend
 
 volumes:
+  documents:
   pgdata:

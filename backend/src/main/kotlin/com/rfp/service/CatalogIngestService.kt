@@ -6,6 +6,8 @@ import com.fasterxml.jackson.module.kotlin.readValue
 import com.rfp.domain.*
 import com.rfp.dto.*
 import com.rfp.repository.*
+import com.rfp.service.catalog.CatalogAnchorService
+import com.rfp.service.catalog.DocumentStore
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.scheduling.annotation.Async
@@ -34,17 +36,23 @@ open class CatalogIngestService(
     @Value("\${rfp.catalog.parallelism:4}") private val parallelism: Int = 4,
     private val chunkCacheRepo: CatalogChunkCacheRepository? = null,
     private val schemaService: AttributeSchemaService? = null,
-    @Value("\${rfp.llm.model:}") private val model: String = ""
+    @Value("\${rfp.llm.model:}") private val model: String = "",
+    private val documentStore: DocumentStore? = null,
+    private val anchorService: CatalogAnchorService? = null,
 ) {
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
 
     @Async("taskExecutor")
-    open fun ingestFile(supplierId: Long, bytes: ByteArray, fileType: String, kind: String) {
+    open fun ingestFile(supplierId: Long, bytes: ByteArray, fileType: String, kind: String, filename: String? = null) {
         val supplier = supplierRepo.findById(supplierId).orElseThrow()
-        val ingest = ingestRepo.save(CatalogIngest(supplier = supplier, kind = kind, filename = fileType, status = "RUNNING", startedAt = Instant.now()))
+        val ingest = ingestRepo.save(CatalogIngest(supplier = supplier, kind = kind, filename = filename ?: fileType, status = "RUNNING", startedAt = Instant.now()))
         try {
+            // A1 before anything is read: an anchor is only worth writing if the bytes it points into are kept.
+            val document = documentStore?.register(bytes, filename ?: "catalog.$fileType", Document.Kind.CATALOG, supplierId)?.first
+            val registered = if (document == null) ingest else ingestRepo.save(ingest.copy(documentId = document.id))
             val rawText = docParser.extractText(bytes, fileType)
-            runIngest(ingest, rawText, "upload")
+            // Pages and boxes are PDF notions; a spreadsheet or Word catalog has neither.
+            runIngest(registered, rawText, "upload", pdf = bytes.takeIf { fileType.equals("pdf", ignoreCase = true) })
         } catch (e: Exception) {
             // Reload so the step log and product count written during the run are kept.
             val latest = ingestRepo.findById(ingest.id).orElse(ingest)
@@ -64,12 +72,12 @@ open class CatalogIngestService(
      * budget applies. The chunk workers run on their own threads, so each one is tagged again inside its task.
      */
     // Internal — package-private for tests
-    fun runIngest(ingest: CatalogIngest, rawText: String, source: String) =
-        llmService.withIngest(ingest.id) { doIngest(ingest, rawText, source) }
+    fun runIngest(ingest: CatalogIngest, rawText: String, source: String, pdf: ByteArray? = null) =
+        llmService.withIngest(ingest.id) { doIngest(ingest, rawText, source, pdf) }
 
-    private fun doIngest(ingest: CatalogIngest, rawText: String, source: String) {
+    private fun doIngest(ingest: CatalogIngest, rawText: String, source: String, pdf: ByteArray?) {
         val supplier = ingest.supplier
-        val chunks = CatalogChunker.chunk(rawText, chunkChars)
+        val chunks = CatalogChunker.chunkWithPages(rawText, chunkChars)
         if (chunks.isEmpty()) throw IllegalStateException("No text could be extracted from the document (is it a scanned PDF?)")
         val toProcess = chunks.take(maxChunks)
         val capped = chunks.size > toProcess.size
@@ -87,6 +95,8 @@ open class CatalogIngestService(
 
         val seenIds = mutableSetOf<Long>()
         val touchedClassIds = mutableSetOf<Long>()
+        val createdIds = mutableSetOf<Long>()
+        val pagesByProduct = linkedMapOf<Long, IntRange>()
         var failedChunks = 0
         var incompleteChunks = 0
         var consecutiveFailures = 0
@@ -95,9 +105,9 @@ open class CatalogIngestService(
         try {
             toProcess.withIndex().chunked(workers).forEach { wave ->
                 val knownClasses = knownClassSchemas()
-                val futures = wave.map { (i, text) ->
+                val futures = wave.map { (i, chunk) ->
                     // withIngest again: the run tag is thread-local and these calls are made on pool threads.
-                    i to pool.submit(Callable { llmService.withIngest(ingest.id) { extractCached(text, knownClasses) } })
+                    i to pool.submit(Callable { llmService.withIngest(ingest.id) { extractCached(chunk.text, knownClasses) } })
                 }
                 for ((i, future) in futures) {
                     val label = "Chunk ${i + 1}/${toProcess.size}"
@@ -120,7 +130,8 @@ open class CatalogIngestService(
                     }
                     consecutiveFailures = 0
                     if (outcome.stillTruncated) incompleteChunks++
-                    saveProducts(outcome.products, supplier, source, seenIds, touchedClassIds)
+                    val savedIds = saveProducts(outcome.products, supplier, source, seenIds, touchedClassIds, createdIds)
+                    savedIds.forEach { pagesByProduct.putIfAbsent(it, toProcess[i].pages) }
                     log("$label: ${outcome.products.size} product(s)" + when {
                         outcome.fromCache -> " (from cache)"
                         outcome.stillTruncated -> " (WARNING: some rows may be missing, the answer was still cut off after ${outcome.calls} calls)"
@@ -159,9 +170,19 @@ open class CatalogIngestService(
         }
 
         log("Finished: ${seenIds.size} product(s) from ${toProcess.size - failedChunks}/${toProcess.size} chunk(s)", seenIds.size)
-        ingestRepo.save(current.copy(status = "DONE", itemsFound = seenIds.size, finishedAt = Instant.now()))
+        current = ingestRepo.save(current.copy(status = "DONE", itemsFound = seenIds.size, finishedAt = Instant.now()))
         // Mark the supplier as freshly scraped so CatalogRefreshJob picks up the right cutoff
         supplierRepo.save(ingest.supplier.copy(scrapeStatus = "DONE", lastScrapedAt = Instant.now()))
+
+        // Last, with the run already DONE: reading table cells takes minutes per dozen pages, and the catalog is
+        // usable without it. A failure here costs evidence, not products, so it never fails the import.
+        if (pdf != null && anchorService != null) {
+            try {
+                anchorService.publish(CatalogAnchorService.Source(pdf, ingest.documentId, ingest.id), pagesByProduct, createdIds) { log(it) }
+            } catch (e: Exception) {
+                log("Source anchors were not written: ${e.message}")
+            }
+        }
     }
 
     private data class ChunkOutcome(
@@ -256,9 +277,10 @@ open class CatalogIngestService(
 
     private fun saveProducts(
         parsed: List<ParsedProduct>, supplier: Supplier, source: String,
-        seenIds: MutableSet<Long>, touchedClassIds: MutableSet<Long> = mutableSetOf()
-    ) {
-        parsed.forEach { p ->
+        seenIds: MutableSet<Long>, touchedClassIds: MutableSet<Long> = mutableSetOf(),
+        createdIds: MutableSet<Long> = mutableSetOf()
+    ): List<Long> =
+        parsed.map { p ->
             val productClass = resolveOrCreateClass(p.className, parsed
                 .filter { it.className == p.className }
                 .take(5).map { it.name + " " + it.attributes.toString() })
@@ -292,6 +314,7 @@ open class CatalogIngestService(
                     source = source
                 ))
                 seenIds.add(saved.id)
+                createdIds.add(saved.id)
                 saved
             }
 
@@ -309,8 +332,8 @@ open class CatalogIngestService(
                         price = p.price, currency = p.currency))
                 } catch (_: Exception) { /* price save failed; product already saved, continue */ }
             }
+            product.id
         }
-    }
 
     private fun resolveOrCreateClass(className: String, samples: List<String>): ProductClass {
         productClassRepo.findByNameIgnoreCase(className)?.let { return it }

@@ -1,5 +1,7 @@
 package com.rfp.service.catalog.docling
 
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.MockResponse
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
@@ -7,10 +9,8 @@ import org.junit.jupiter.api.Test
 /**
  * T3 table parsing with cell anchors (§4.2 A3).
  *
- * **These tests run against a recorded DoclingDocument response, not a live service.** Docling is Python and
- * self-hosted; `docker-compose.yml` runs it, and nothing here can start a container. So what is verified is the
- * mapping — the field names, the header/body split, the bbox orientation and the anchor shape — and not that a
- * real Docling build emits exactly this. That distinction is worth stating rather than implying.
+ * The first group runs against a small hand-written DoclingDocument; the last pins down what a running
+ * docling-serve 1.43 was seen to do that the documentation did not lead us to expect.
  */
 class DoclingParsingTest {
 
@@ -194,5 +194,77 @@ class DoclingParsingTest {
         val induction = HeaderSchemaInduction().induce(client.parse(response).tables)
 
         assertThat(induction.records.first().values.values.map { it.text }).doesNotContain("A-14-3")
+    }
+
+    // ------------------------------------------- what a live docling-serve 1.43 does
+
+    private fun liveTable(cells: String, page: Int = 1) = """
+        {"document":{"json_content":{
+          "pages":{"$page":{"size":{"width":535.5,"height":738.0},"page_no":$page}},
+          "tables":[{"self_ref":"#/tables/0","prov":[{"page_no":$page}],"data":{"num_rows":2,"num_cols":1,"table_cells":[$cells]}}]}}}
+    """.trimIndent()
+
+    @Test
+    fun `a box measured from the top is turned the right way up`() {
+        val box = """{"l":485.0,"t":677.0,"r":500.0,"b":683.0,"coord_origin":"TOPLEFT"}"""
+        val cells = client.parse(liveTable(cell(0, 0, "Item No.", header = true) + "," + cell(1, 0, "5K618", bbox = box))).tables.single().cells
+
+        // 738 points high: 677 from the top is 61 from the bottom. Unconverted, the crop shows the top of the page.
+        assertThat(cells.last().bbox).containsExactly(485.0, 55.0, 500.0, 61.0)
+    }
+
+    @Test
+    fun `a box measured from the top of a page of unknown height is dropped, not guessed`() {
+        val box = """{"l":485.0,"t":677.0,"r":500.0,"b":683.0,"coord_origin":"TOPLEFT"}"""
+        val json = liveTable(cell(0, 0, "Item No.", header = true) + "," + cell(1, 0, "5K618", bbox = box))
+            .replace(""""size":{"width":535.5,"height":738.0},""", "")
+        assertThat(client.parse(json).tables.single().cells.last().bbox).isNull()
+    }
+
+    @Test
+    fun `a table collapsed into one cell is reported as unstructured`() {
+        val result = client.parse(liveTable(cell(0, 0, "1 /6 1,725 6XH64 1 /4 1,140 617L20"), page = 3))
+        assertThat(result.ok).isTrue()
+        assertThat(result.tables).isEmpty()
+        assertThat(result.unstructuredPages).containsExactly(3)
+    }
+
+    private fun json(body: String, code: Int = 200) = MockResponse().setResponseCode(code).setBody(body)
+
+    @Test
+    fun `converts through the asynchronous API, because the synchronous one gives up after two minutes`() {
+        MockWebServer().use { server ->
+            server.enqueue(json("""{"task_id":"abc","task_status":"pending"}"""))
+            server.enqueue(json("""{"task_id":"abc","task_status":"started"}"""))
+            server.enqueue(json("""{"task_id":"abc","task_status":"success"}"""))
+            server.enqueue(json(response))
+            val result = DoclingClient(server.url("/").toString(), 30, pollIntervalMs = 1).convert("pdf".toByteArray(), "x.pdf")
+
+            assertThat(result.error).isNull()
+            assertThat(result.tables).hasSize(1)
+            val submitted = server.takeRequest()
+            assertThat(submitted.path).isEqualTo("/v1/convert/file/async")
+            assertThat(submitted.body.readUtf8()).contains("table_mode").doesNotContain("table_structure_mode")
+            assertThat(server.takeRequest().path).startsWith("/v1/status/poll/abc")
+            server.takeRequest()
+            assertThat(server.takeRequest().path).isEqualTo("/v1/result/abc")
+        }
+    }
+
+    @Test
+    fun `a failed, refused or endless conversion is an error result, never an exception`() {
+        MockWebServer().use { server ->
+            val client = DoclingClient(server.url("/").toString(), timeoutSeconds = 0, pollIntervalMs = 1)
+            server.enqueue(json("""{"task_id":"abc"}"""))
+            server.enqueue(json("""{"task_status":"failure","error_message":"bad xref"}"""))
+            assertThat(client.convert(ByteArray(1), "x.pdf").error).contains("bad xref")
+
+            server.enqueue(json("busy", 503))
+            assertThat(client.convert(ByteArray(1), "x.pdf").error).contains("503")
+
+            server.enqueue(json("""{"task_id":"abc"}"""))
+            server.enqueue(json("""{"task_status":"started"}"""))
+            assertThat(client.convert(ByteArray(1), "x.pdf").error).contains("did not finish")
+        }
     }
 }

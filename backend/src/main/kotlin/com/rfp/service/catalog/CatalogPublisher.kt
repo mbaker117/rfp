@@ -103,7 +103,20 @@ class CatalogPublisher {
                     }
                 }
 
-                is AttributeMerge.Outcome.Unchanged -> unchanged++
+                is AttributeMerge.Outcome.Unchanged -> {
+                    unchanged++
+                    // The same value read again, this time with the cell it came from. The value did not change, so
+                    // there is no diff and no version bump, but a reviewer can now see where it is printed.
+                    if (hasBox(candidate) && !hasBox(outcome.existing)) {
+                        toWrite += outcome.existing.copy(
+                            sourceDocumentId = candidate.sourceDocumentId,
+                            sourceAnchor = candidate.sourceAnchor,
+                            sourceSpan = candidate.sourceSpan,
+                            confidence = maxOf(candidate.confidence, outcome.existing.confidence),
+                            updatedAt = java.time.Instant.now(),
+                        )
+                    }
+                }
             }
         }
 
@@ -138,6 +151,8 @@ class CatalogPublisher {
             )
         }
     }
+
+    private fun hasBox(value: ProductAttribute) = value.sourceAnchor?.contains("\"bbox\"") == true
 
     private fun diff(
         ingestId: Long?,

@@ -1,5 +1,6 @@
 package com.rfp.repository
 
+import com.rfp.domain.DocumentLetter
 import com.rfp.domain.DocumentRevision
 import com.rfp.domain.DocumentRevisionFile
 import com.rfp.domain.DocumentRevisionFileId
@@ -21,3 +22,5 @@ interface DocumentRevisionRepository : JpaRepository<DocumentRevision, Long> {
 interface DocumentRevisionFileRepository : JpaRepository<DocumentRevisionFile, DocumentRevisionFileId> {
     fun findByRevisionIdIn(revisionIds: Collection<Long>): List<DocumentRevisionFile>
 }
+
+interface DocumentLetterRepository : JpaRepository<DocumentLetter, Long>

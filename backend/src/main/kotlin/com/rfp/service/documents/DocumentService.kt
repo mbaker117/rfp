@@ -13,6 +13,7 @@ import java.time.LocalDate
 
 /** The files a revision consists of. */
 enum class DocumentKind(val file: String, val contentType: String) {
+    LETTER("cover-letter.docx", DOCX),
     QUOTE("quote.xlsx", XLSX), MATRIX_XLSX("compliance-matrix.xlsx", XLSX), MATRIX_DOCX("compliance-matrix.docx", DOCX),
     PACK("submittal-pack.pdf", "application/pdf"), TRAIL("source-trail.json", "application/json");
 
@@ -33,8 +34,13 @@ data class RevisionDto(val id: Long, val revision: Int, val draft: Boolean, val 
 /** An offered product and the pages that will show it. */
 data class SheetDto(val productId: Long, val lines: List<String>, val name: String, val mpn: String?, val sheets: List<CutSheet>)
 
+/** [source]: who wrote it, `model`, `standard` or `human`. [current]: false when what it speaks of has changed. */
+data class LetterDto(val body: String, val source: String, val approved: Boolean, val current: Boolean)
+
+data class LetterBody(val body: String, val approve: Boolean = false)
+
 /** [upToDate]: the latest revision says what would be said now. */
-data class DocumentsDto(val setup: SetupBody, val blockers: List<Blocker>, val lineCount: Int, val products: List<SheetDto>, val revisions: List<RevisionDto>, val upToDate: Boolean)
+data class DocumentsDto(val setup: SetupBody, val letter: LetterDto?, val blockers: List<Blocker>, val lineCount: Int, val products: List<SheetDto>, val revisions: List<RevisionDto>, val upToDate: Boolean)
 
 data class DocumentFile(val name: String, val contentType: String, val bytes: ByteArray)
 
@@ -48,6 +54,8 @@ open class DocumentService(
     private val tenderRepo: TenderRepository,
     private val store: DocumentStore,
     private val sheetRepo: ProductDatasheetRepository,
+    private val letterRepo: DocumentLetterRepository,
+    private val writer: LetterWriter,
     private val audit: AuditLog,
 ) {
     internal var clock: Clock = Clock.systemUTC()
@@ -55,11 +63,12 @@ open class DocumentService(
     @Transactional
     open fun overview(tender: Tender): DocumentsDto {
         val setup = setup(tender)
-        val dossier = if (tender.status == DONE) assembler.assemble(tender, setup) else null
+        val dossier = if (tender.status == DONE) assembler.submission(tender, setup) else null
         val revisions = revisionRepo.findByTenderIdOrderByRevisionDesc(tender.id)
         val files = fileRepo.findByRevisionIdIn(revisions.map { it.id }).groupBy { it.revisionId }
         return DocumentsDto(
-            setup.run { SetupBody(projectName, projectRef, bidder, signatory, language, digits, catalogPages) }, dossier?.blockers().orEmpty(), dossier?.lines?.size ?: 0,
+            setup.run { SetupBody(projectName, projectRef, bidder, signatory, language, digits, catalogPages) },
+            letterRepo.findById(tender.id).orElse(null)?.let { LetterDto(it.body, it.source, it.approvedAt != null, dossier?.letter?.current ?: false) }, dossier?.blockers().orEmpty(), dossier?.lines?.size ?: 0,
             dossier?.lines.orEmpty().filter { it.product != null }.groupBy { it.product!!.id }.values.map { own -> own[0].run { SheetDto(product!!.id, own.map { it.lineNo }, product.name, product.mpn, sheets) } },
             revisions.map { dto(it, files[it.id].orEmpty()) },
             upToDate = dossier != null && revisions.firstOrNull()?.inputHash == dossier.hash(),
@@ -74,13 +83,36 @@ open class DocumentService(
         setupRepo.save(DocumentSetup(tender.id, tender.tenantId, clean(body.projectName), clean(body.projectRef), clean(body.bidder), clean(body.signatory), body.language, body.digits, body.catalogPages, clock.instant()))
     }
 
+    /** Writes the letter anew and leaves it unapproved. Not one transaction: a model may take its time. */
+    open fun draftLetter(tender: Tender, userId: Long) {
+        if (tender.status != DONE) throw ReviewConflictException("This tender is still being processed")
+        val facts = LetterFacts.of(assembler.assemble(tender, setup(tender)))
+        val (body, source) = writer.draft(tender, facts)
+        letterRepo.save(DocumentLetter(tender.id, tender.tenantId, body, facts.language, source, facts.hash(), updatedAt = clock.instant()))
+        audit.record(userId, "letter_drafted", "tender", tender.id, mapOf("source" to source))
+    }
+
+    /** What a person wrote, or the draft as it is when they changed nothing. Approving covers these words and today's facts. */
+    @Transactional
+    open fun saveLetter(tender: Tender, request: LetterBody, userId: Long) {
+        if (tender.status != DONE) throw ReviewConflictException("This tender is still being processed")
+        val body = request.body.replace("\r\n", "\n").trim()
+        require(body.isNotEmpty() && body.length <= LetterWriter.MAX_LENGTH) { "A letter has 1 to ${LetterWriter.MAX_LENGTH} characters" }
+        require(body.none { it.isISOControl() && it != '\n' && it != '\t' }) { "The letter contains characters that cannot be printed" }
+        val before = letterRepo.findById(tender.id).orElse(null)
+        val facts = LetterFacts.of(assembler.assemble(tender, setup(tender)))
+        letterRepo.save(DocumentLetter(tender.id, tender.tenantId, body, facts.language, if (before?.body == body) before.source else "human", facts.hash(),
+            approvedBy = userId.takeIf { request.approve }, approvedAt = clock.instant().takeIf { request.approve }, updatedAt = clock.instant()))
+        audit.record(userId, if (request.approve) "letter_approved" else "letter_saved", "tender", tender.id)
+    }
+
     /** Makes the next revision, or returns the last one when nothing it says would change. */
     @Transactional
     open fun prepare(tender: Tender, userId: Long): RevisionDto {
         if (tender.status != DONE) throw ReviewConflictException("This tender is still being processed")
         // Two clicks at once would otherwise both make revision 3.
         tenderRepo.lock(tender.id)
-        val dossier = assembler.assemble(tender, setup(tender))
+        val dossier = assembler.submission(tender, setup(tender))
         val hash = dossier.hash()
         val last = revisionRepo.findByTenderIdOrderByRevisionDesc(tender.id).firstOrNull()
         if (last?.inputHash == hash) return dto(last, fileRepo.findByRevisionIdIn(listOf(last.id)))
@@ -130,13 +162,14 @@ open class DocumentService(
 
     internal fun render(s: Snapshot): Map<DocumentKind, ByteArray> {
         val pack = SubmittalPack.render(s.dossier, s.issue, store::bytesOf)
-        return linkedMapOf(
+        return listOfNotNull(
+            s.dossier.letter?.let { DocumentKind.LETTER to LetterDocument.docx(s.dossier, s.issue) },
             DocumentKind.QUOTE to QuoteWorkbook.render(s.dossier, s.issue),
             DocumentKind.MATRIX_XLSX to ComplianceMatrix.xlsx(s.dossier, s.issue),
             DocumentKind.MATRIX_DOCX to ComplianceMatrix.docx(s.dossier, s.issue),
             DocumentKind.PACK to pack.bytes,
             DocumentKind.TRAIL to SourceTrail.json(s.dossier, s.issue, pack.sheetPages),
-        )
+        ).toMap()
     }
 
     /** What was saved, or a start: the bidder is the same company as last time. */

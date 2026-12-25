@@ -42,7 +42,7 @@ class DocumentControllerTest {
     @Test
     @WithMockUser(username = "1")
     fun `somebody else's documents are out of reach, whatever is asked`() {
-        listOf(get("/rfp/2/documents"), put("/rfp/2/documents/setup").contentType(MediaType.APPLICATION_JSON).content("{}"), post("/rfp/2/documents/revisions"), get("/rfp/2/documents/revisions/1/quote"),
+        listOf(get("/rfp/2/documents"), put("/rfp/2/documents/setup").contentType(MediaType.APPLICATION_JSON).content("{}"), post("/rfp/2/documents/revisions"), post("/rfp/2/documents/letter/draft"), put("/rfp/2/documents/letter").contentType(MediaType.APPLICATION_JSON).content("""{"body":"x"}"""), get("/rfp/2/documents/revisions/1/quote"),
             multipart("/rfp/2/documents/datasheets").file("files", byteArrayOf(1)), multipart("/rfp/2/documents/datasheets/9").file("file", byteArrayOf(1)), delete("/rfp/2/documents/datasheets/9"))
             .forEach { mvc.perform(it).andExpect(status().isForbidden) }
         verify { listOf(documents, datasheets) wasNot Called }
@@ -69,7 +69,7 @@ class DocumentControllerTest {
     fun `a data sheet is attached only to a product the tender offers`() {
         val product = DossierProduct(9, "N", "Breaker", "S", "S", false)
         every { documents.offered(mine) } returns listOf(product)
-        every { documents.overview(mine) } returns DocumentsDto(SetupBody(), emptyList(), 1, emptyList(), emptyList(), false)
+        every { documents.overview(mine) } returns DocumentsDto(SetupBody(), null, emptyList(), 1, emptyList(), emptyList(), false)
         every { datasheets.attach(mine, product, any(), "2-3", false, 1L, false) } returns com.rfp.domain.ProductDatasheet(productId = 9, documentId = 1, pageFrom = 2, pageTo = 3)
         val file = org.springframework.mock.web.MockMultipartFile("file", "C:\\x\\n.pdf", "application/pdf", byteArrayOf(1))
         mvc.perform(multipart("/rfp/1/documents/datasheets/9").file(file).param("pages", "2-3")).andExpect(status().isOk)

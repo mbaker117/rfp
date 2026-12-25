@@ -95,6 +95,7 @@ class LlmService(
                 "parse_tender_lines" -> com.rfp.service.tender.TENDER_PROMPT_VERSION
                 "verify_tender_fields" -> com.rfp.service.tender.VERIFICATION_PROMPT_VERSION
                 "transcribe_tender_page" -> com.rfp.service.tender.TRANSCRIPTION_PROMPT_VERSION
+                "draft_cover_letter" -> com.rfp.service.documents.LETTER_PROMPT_VERSION
                 else -> null
             },
             budget = currentBudget.get(),
@@ -674,6 +675,9 @@ class LlmService(
 
     /** An order among products that were found and checked (§6.4). The prompt is [com.rfp.service.matching.Reranker]'s. */
     fun rerankProducts(system: String, user: String): LlmResponse = route("rerank_products", llmClient, system, user)
+
+    /** The body of a cover letter. The prompt is [com.rfp.service.documents.LetterWriter]'s. */
+    fun draftCoverLetter(system: String, user: String): LlmResponse = route("draft_cover_letter", llmClient, system, user)
 
     /** A scanned tender page, typed out. The prompt is [com.rfp.service.tender.PageTranscriber]'s. */
     fun transcribeTenderPage(system: String, user: String, image: LlmImage): LlmResponse =

@@ -51,3 +51,21 @@ data class DocumentRevisionFileId(val revisionId: Long = 0, val kind: String = "
 @Table(name = "document_revision_file")
 @IdClass(DocumentRevisionFileId::class)
 data class DocumentRevisionFile(@Id val revisionId: Long, @Id val kind: String, val documentId: Long)
+
+/** The cover letter as it stands: a draft until a person approves it. */
+@Entity
+@Table(name = "document_letter")
+data class DocumentLetter(
+    @Id
+    val tenderId: Long,
+    @TenantId
+    val tenantId: UUID = com.rfp.tenancy.TenantContext.DEFAULT,
+    val body: String,
+    val language: String,
+    /** `model`, `standard` (made here, without a model) or `human`. */
+    val source: String,
+    val factsHash: String,
+    val approvedBy: Long? = null,
+    val approvedAt: Instant? = null,
+    val updatedAt: Instant = Instant.now(),
+)

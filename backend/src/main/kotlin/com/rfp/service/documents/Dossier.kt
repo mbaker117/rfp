@@ -12,7 +12,7 @@ import java.security.MessageDigest
 import java.time.LocalDate
 
 /** Raise it when the same dossier would give other files. */
-const val DOCUMENTS_VERSION = "docs-2"
+const val DOCUMENTS_VERSION = "docs-3"
 
 /** A place in a file somebody can open and look at. */
 data class SourcePlace(
@@ -62,6 +62,9 @@ data class DossierProject(
     val language: String, val digits: String,
 )
 
+/** [current]: nothing the letter speaks of has changed since it was approved. */
+data class DossierLetter(val body: String, val approved: Boolean, val current: Boolean)
+
 /** Something that keeps the documents a draft, with the lines it concerns. */
 data class Blocker(val code: String, val lines: List<String> = emptyList())
 
@@ -73,6 +76,9 @@ data class Blocker(val code: String, val lines: List<String> = emptyList())
 data class Dossier(
     val tenderId: Long, val tenderFile: SourcePlace, val project: DossierProject, val lines: List<DossierLine>,
     val engineVersion: String, val promptVersion: String, val documentsVersion: String = DOCUMENTS_VERSION,
+    val letter: DossierLetter? = null,
+    /** False for a working paper, which needs no letter. */
+    val submission: Boolean = true,
 ) {
     /**
      * Why this may not go to a client yet. Every page of a dossier with blockers is marked as a draft. A line without
@@ -86,6 +92,13 @@ data class Dossier(
             on("requirement_in_review") { it.needsReview },
             on("undecided") { !it.decided },
             on("product_withdrawn") { it.product?.withdrawn == true },
+            when {
+                !submission -> null
+                letter == null -> Blocker("letter_missing")
+                !letter.approved -> Blocker("letter_unapproved")
+                !letter.current -> Blocker("letter_outdated")
+                else -> null
+            },
             on("value_untraced") { line -> line.results.any { it.untraced } },
         )
     }

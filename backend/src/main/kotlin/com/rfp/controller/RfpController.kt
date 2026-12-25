@@ -31,6 +31,13 @@ data class TenderSummaryDto(
 
 data class MatchRequestBody(val supplierIds: List<Long>? = null)
 
+/** Who the tender is for and whose consultant judges it; blank means nobody has said. */
+data class PartiesBody(val clientRef: String? = null, val consultant: String? = null) {
+    fun checked() = PartiesBody(clientRef?.trim()?.ifEmpty { null }, consultant?.trim()?.ifEmpty { null }).also {
+        require(listOfNotNull(it.clientRef, it.consultant).all { name -> name.length <= 200 }) { "A client or consultant name is at most 200 characters" }
+    }
+}
+
 @RestController
 @RequestMapping("/rfp")
 open class RfpController(
@@ -50,14 +57,17 @@ open class RfpController(
     fun upload(
         @RequestParam("file") file: MultipartFile,
         @RequestParam("supplierIds", required = false, defaultValue = "") supplierIds: List<Long>,
+        @RequestParam("clientRef", required = false) clientRef: String?,
+        @RequestParam("consultant", required = false) consultant: String?,
         auth: Authentication
     ): ResponseEntity<Map<String, Any>> {
         val userId = auth.name.toLongOrNull() ?: return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build()
+        val parties = PartiesBody(clientRef, consultant).checked()
         val ext = file.originalFilename?.substringAfterLast('.', "")?.lowercase() ?: ""
         if (ext !in setOf("pdf", "docx", "doc", "xlsx", "xls"))
             return ResponseEntity.badRequest().body(mapOf("error" to "Unsupported file type"))
 
-        val tender = tenderRepo.save(Tender(userId = userId, filename = file.originalFilename ?: "upload", fileType = ext))
+        val tender = tenderRepo.save(Tender(userId = userId, filename = file.originalFilename ?: "upload", fileType = ext, clientRef = parties.clientRef, consultant = parties.consultant))
         extractionService.extract(tender.id, file.bytes, ext, supplierIds)
         return ResponseEntity.ok(mapOf("rfpId" to tender.id))
     }
@@ -134,6 +144,13 @@ open class RfpController(
         return ResponseEntity.ok(mapOf("jobId" to "rfp-$id-match"))
     }
 
+    /** Takes effect the next time the tender is matched. */
+    @PatchMapping("/{id}/parties")
+    fun parties(@PathVariable id: Long, @RequestBody body: PartiesBody, auth: Authentication): PartiesBody {
+        val tender = tenderRepo.ownedBy(id, auth)
+        return body.checked().also { tenderRepo.save(tender.copy(clientRef = it.clientRef, consultant = it.consultant)) }
+    }
+
     @GetMapping("/{id}/report")
     fun report(@PathVariable id: Long, auth: Authentication): ResponseEntity<Map<String, Any?>> {
         val userId = auth.name.toLongOrNull() ?: return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build()
@@ -157,10 +174,13 @@ open class RfpController(
                 "reason" to r.reason,
                 "relaxations" to r.relaxations,
                 "explanation" to r.explanation,
-                "lineVerdict" to r.lineVerdict
+                "lineVerdict" to r.lineVerdict,
+                "rulesApplied" to r.rulesApplied,
+                "accessories" to r.accessories
             )
         }
         return ResponseEntity.ok(mapOf("rfpId" to tender.id, "status" to tender.status, "lineCount" to lines.size, "items" to results,
+            "clientRef" to tender.clientRef, "consultant" to tender.consultant,
             "reviewCount" to lines.count { it.needsReview }, "extraction" to ExtractionReportView.of(tender.extractionReport)))
     }
 

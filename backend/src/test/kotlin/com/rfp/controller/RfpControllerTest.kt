@@ -14,12 +14,14 @@ import com.rfp.service.MatchingEngineService
 import com.rfp.service.ReportService
 import com.rfp.service.TenderExtractionService
 import io.mockk.every
+import io.mockk.verify
 import io.mockk.just
 import io.mockk.Runs
 import io.mockk.mockk
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest
+import org.springframework.http.MediaType
 import org.springframework.security.test.context.support.WithMockUser
 import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf
 import org.springframework.test.web.servlet.MockMvc
@@ -217,5 +219,19 @@ class RfpControllerTest {
 
         io.mockk.verify(exactly = 1) { tenderSupplierRepo.deleteByTenderId(1L) }
         io.mockk.verify(atLeast = 1) { tenderSupplierRepo.save(any()) }
+    }
+
+    @Test
+    @WithMockUser(username = "1")
+    fun `the owner says who a tender is for, and nobody else does`() {
+        every { tenderRepo.findById(1L) } returns Optional.of(tender)
+        every { tenderRepo.findById(2L) } returns Optional.of(tender.copy(id = 2L, userId = 2L))
+        every { tenderRepo.save(any()) } answers { firstArg() }
+        fun change(id: Int, body: String) = mvc.perform(patch("/rfp/$id/parties").with(csrf()).contentType(MediaType.APPLICATION_JSON).content(body))
+
+        change(1, """{"clientRef":" Amman Water ","consultant":" "}""").andExpect(status().isOk).andExpect(jsonPath("$.clientRef").value("Amman Water"))
+        verify { tenderRepo.save(match { it.clientRef == "Amman Water" && it.consultant == null }) }
+        change(1, """{"clientRef":"${"x".repeat(201)}"}""").andExpect(status().isBadRequest)
+        change(2, "{}").andExpect(status().isForbidden)
     }
 }

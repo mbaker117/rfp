@@ -23,4 +23,7 @@ data class Tender(
     /** Findings about the whole document, and every row skipped with its reason. */
     @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
     val extractionReport: String? = null,
+    /** Who the tender is for, and whose consultant judges it. Rules and remembered corrections can depend on both. */
+    val clientRef: String? = null,
+    val consultant: String? = null,
 )

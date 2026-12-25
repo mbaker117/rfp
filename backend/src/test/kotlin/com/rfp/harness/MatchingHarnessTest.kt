@@ -35,7 +35,7 @@ class MatchingHarnessTest(
     @Autowired val users: AppUserRepository, @Autowired val tenders: TenderRepository, @Autowired val lines: TenderLineRepository,
     @Autowired val tenderSuppliers: TenderSupplierRepository, @Autowired val suppliers: SupplierRepository, @Autowired val products: ProductRepository,
     @Autowired val classes: ProductClassRepository, @Autowired val defs: AttributeDefRepository, @Autowired val results: MatchResultRepository,
-    @Autowired val prices: ProductPriceRepository, @Autowired val centroids: ClassEmbeddingRepository, @Autowired val aliases: ClassAliasRepository,
+    @Autowired val prices: ProductPriceRepository, @Autowired val centroids: ClassEmbeddingRepository, @Autowired val aliases: ClassAliasRepository, @Autowired val rules: MatchRuleRepository,
     @Autowired val em: EntityManager, @Autowired val jdbc: JdbcTemplate,
 ) {
     private enum class Kind { SPEC, PART_NUMBER, FOREIGN_MAKE, IMPOSSIBLE, NO_CLASS }
@@ -114,7 +114,7 @@ class MatchingHarnessTest(
         val embeddings = EmbeddingClient()
         val retriever = ProductRetriever(jdbc, embeddings)
         MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, MatchIndex(jdbc), HardFilter(jdbc), retriever, Reranker(llm),
-            ClassScoper(classes, ClassMatcher(embeddings, centroids, aliases, classes, products, llm), retriever, llm), ComplianceChecker(HardFilter(jdbc), MatchIndex(jdbc), products, jdbc), llm).matchTender(tender, listOf(supplier.id))
+            ClassScoper(classes, ClassMatcher(embeddings, centroids, aliases, classes, products, llm), retriever, llm), ComplianceChecker(HardFilter(jdbc), MatchIndex(jdbc), products, jdbc), classes, RuleEngine(rules, jdbc), llm).matchTender(tender, listOf(supplier.id))
         em.flush()
 
         val answers = cases.associateWith { results.findByLineId(it.line.id)!! }

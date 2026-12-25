@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.rfp.domain.*
 import com.rfp.repository.*
+import com.rfp.service.AuditLog
 import com.rfp.service.LlmException
 import com.rfp.service.LlmResponse
 import com.rfp.service.LlmService
@@ -16,6 +17,7 @@ import io.mockk.every
 import io.mockk.mockk
 import jakarta.persistence.EntityManager
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
@@ -32,14 +34,14 @@ class MatchingDbTest(
     @Autowired val users: AppUserRepository, @Autowired val tenders: TenderRepository, @Autowired val lines: TenderLineRepository,
     @Autowired val tenderSuppliers: TenderSupplierRepository, @Autowired val suppliers: SupplierRepository, @Autowired val products: ProductRepository,
     @Autowired val classes: ProductClassRepository, @Autowired val defs: AttributeDefRepository, @Autowired val results: MatchResultRepository,
-    @Autowired val prices: ProductPriceRepository, @Autowired val attributes: ProductAttributeRepository, @Autowired val centroids: ClassEmbeddingRepository, @Autowired val aliases: ClassAliasRepository, @Autowired val em: EntityManager, @Autowired val jdbc: JdbcTemplate,
+    @Autowired val prices: ProductPriceRepository, @Autowired val attributes: ProductAttributeRepository, @Autowired val centroids: ClassEmbeddingRepository, @Autowired val aliases: ClassAliasRepository, @Autowired val rules: MatchRuleRepository, @Autowired val audit: AuditEventRepository, @Autowired val em: EntityManager, @Autowired val jdbc: JdbcTemplate,
 ) {
     private val json = ObjectMapper()
     private lateinit var supplier: Supplier
     private lateinit var mccb: ProductClass
     private lateinit var tender: Tender
     private val index by lazy { MatchIndex(jdbc) }
-    private val engine by lazy { MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, index, HardFilter(jdbc), retriever, Reranker(llm), ClassScoper(classes, ClassMatcher(embeddings, centroids, aliases, classes, products, llm), retriever, llm), ComplianceChecker(HardFilter(jdbc), index, products, jdbc), llm) }
+    private val engine by lazy { MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, index, HardFilter(jdbc), retriever, Reranker(llm), ClassScoper(classes, ClassMatcher(embeddings, centroids, aliases, classes, products, llm), retriever, llm), ComplianceChecker(HardFilter(jdbc), index, products, jdbc), classes, RuleEngine(rules, jdbc), llm) }
     private val retriever by lazy { ProductRetriever(jdbc, embeddings) }
 
     /** The class a model picks from the names it is offered; none by default. */
@@ -475,6 +477,112 @@ class MatchingDbTest(
         aliases.save(ClassAlias(alias = "blue thing", classId = mccb.id, supplierId = supplier.id, source = ClassAlias.Source.SELECTED, confidence = 0.9f))
         assertThat(match("poles" to 4, description = "Power-switch, 4 poles", productClass = null).let { it.product?.id to it.status }).isEqualTo(right.id to "matched")
         assertThat(match("poles" to 4, description = "a blue thing", productClass = null).reason).isEqualTo("class_uncertain")
+    }
+
+    // ------------------------------------------------------------------ rules (§6.6)
+
+    private val ruleService by lazy { MatchRuleService(rules, classes, AuditLog(audit)) }
+    private fun rule(type: String, predicate: String = "{}", scope: String = "global", ref: String? = null, priority: Int = 100, onlyFor: Long? = null) =
+        ruleService.create(RuleDraft(scope, ref, type, predicate, "because", priority), tender.userId, onlyFor = onlyFor)
+    private fun of(field: String, vararg values: String) = """{"field":"$field","op":"in","value":[${values.joinToString { "\"$it\"" }}]}"""
+    private fun MatchResult.applied() = json.readTree(rulesApplied).map { it["type"].asText() }
+
+    @Test
+    fun `a make excluded for one client is never shown to that client, and still is to others`() {
+        val abb = product("breaker one", "brand" to "ABB", "poles" to 4)
+        val other = product("breaker two", "brand" to "Eaton", "poles" to 4)
+        rule("exclude", """{"product":${of("brand", "abb")}}""", "client", "Amman Water Co.")
+        assertThat(match("poles" to 4, description = "breaker one").product?.id).isEqualTo(abb.id)
+
+        tender = tenders.save(tender.copy(clientRef = "amman water co"))
+        val result = match("poles" to 4, description = "breaker one please")
+        assertThat(result.product?.id).isEqualTo(other.id)
+        assertThat(result.others().map { it["productId"].asLong() }).doesNotContain(abb.id)
+        assertThat(json.readTree(result.rulesApplied).single().let { it["effect"].asText() to it["version"].asInt() }).isEqualTo("Ruled out 1 product(s)" to 1)
+        assertThat(match("poles" to 4, description = "breaker one").product?.id).describedAs("even when the line names it").isEqualTo(other.id)
+        assertThat(engine.ruledOut(result.line.copy(tender = tender), listOf(abb.id, other.id))).containsExactly(abb.id)
+    }
+
+    @Test
+    fun `what a rule requires has to be stated, and unknown is not enough`() {
+        product("silent", "poles" to 4)
+        product("elsewhere", "poles" to 4, "origin" to "China")
+        rule("require", """{"product":${of("origin", "Germany", "France")}}""", "consultant", "Dar")
+        tender = tenders.save(tender.copy(consultant = "DAR"))
+        val none = match("poles" to 4)
+        assertThat(none.let { Triple(it.product, it.reason, it.others().size) }).isEqualTo(Triple(null, "ruled_out", 0))
+        assertThat(json.readTree(none.rulesApplied).single()["effect"].asText()).isEqualTo("Ruled out 2 product(s), 1 of them because the catalog does not say")
+        val german = product("european", "poles" to 4, "origin" to "germany")
+        assertThat(match("poles" to 4).product?.id).isEqualTo(german.id)
+    }
+
+    @Test
+    fun `a preference leads among equals, over the model too, and never lifts a product that complies less`() {
+        val plain = product("breaker with shunt trip", "poles" to 4, "brand" to "ABB")
+        val liked = product("other thing", "poles" to 4, "brand" to "Eaton")
+        val wrong = product("wrong poles", "poles" to 3, "brand" to "Lovato")
+        model = { ranking(plain.id) }
+        rule("prefer", """{"product":${of("brand", "Lovato")}}""", priority = 1)
+        val before = match("poles" to 4, description = "breaker with shunt trip for a panel")
+        assertThat(before.product?.id).isEqualTo(plain.id)
+        assertThat(before.applied()).isEmpty()
+
+        rule("prefer", scope = "principal", ref = "eaton")
+        val result = match("poles" to 4, description = "breaker with shunt trip for a panel")
+        assertThat(result.product?.id).isEqualTo(liked.id)
+        assertThat(result.applied()).containsExactly("prefer")
+        assertThat(result.product?.id).describedAs("preferred first of all, and has the wrong poles").isNotEqualTo(wrong.id)
+    }
+
+    @Test
+    fun `an accessory is added when the line and the product call for it, and one nobody offers is said so`() {
+        product("breaker", "poles" to 4, "brand" to "ABB")
+        val handle = product("rotary handle", "RH-100", { it.copy(productClass = null) })
+        val door = """"when":{"field":"text","op":"contains","value":"door mounted"}"""
+        rule("accessory_bundle", """{$door,"accessory":{"mpn":"rh-100"}}""")
+        rule("accessory_bundle", """{$door,"accessory":{"mpn":"XX-9"}}""")
+        val result = match("poles" to 4, description = "MCCB, door-mounted, 4 poles")
+        assertThat(json.readTree(result.accessories).map { it["mpn"].asText() to it["productId"].let { n -> if (n.isNull) null else n.asLong() } }).containsExactly("rh-100" to handle.id, "XX-9" to null)
+        assertThat(match("poles" to 4, description = "MCCB on din rail").accessories).isEqualTo("[]")
+        assertThat(match("poles" to 4, description = "outdoor mounted MCCB").accessories).describedAs("whole words only").isEqualTo("[]")
+    }
+
+    @Test
+    fun `a consultant who forbids substitutes keeps a line to the make it mentions`() {
+        product("breaker a", "poles" to 4, "brand" to "ABB")
+        val eaton = product("breaker b", "poles" to 4, "brand" to "Eaton Electric")
+        fun line(vararg makes: String) = """{"brand_mentions":[${makes.joinToString { """{"brand":"$it","equal_allowed":true}""" }}]}"""
+        tender = tenders.save(tender.copy(consultant = "Dar"))
+        rule("equal_forbidden", scope = "consultant", ref = "dar")
+        val kept = match("poles" to 4, contract = line("Eaton"))
+        assertThat(kept.product?.id).isEqualTo(eaton.id)
+        assertThat(kept.verdict("brand")).isEqualTo("COMPLIANT")
+        assertThat(match("poles" to 4, contract = line("Siemens")).reason).isEqualTo("brand_not_carried")
+        assertThat(match("poles" to 4, contract = line("Siemens", "Eaton")).let { it.product?.id to it.others().size }).isEqualTo(eaton.id to 0)
+        assertThat(match("poles" to 4, contract = line()).product).describedAs("no make mentioned, none kept to").isNotNull()
+
+        rule("equal_allowed", priority = 1)
+        assertThat(match("poles" to 4, contract = line("Siemens")).status).isEqualTo("matched")
+    }
+
+    @Test
+    fun `rules can be limited to a class or to one user, switched off, and are kept in the audit trail`() {
+        val abb = product("one breaker", "poles" to 4, "brand" to "ABB")
+        val stranger = users.save(AppUser(username = "s-${UUID.randomUUID()}", passwordHash = "x"))
+        val conditions = """{"product":${of("brand", "ABB")}}"""
+        rule("exclude", conditions, onlyFor = stranger.id)
+        val elsewhere = classes.save(ProductClass(name = "Pump-${UUID.randomUUID()}"))
+        rule("exclude", conditions, "class", elsewhere.name)
+        assertThat(match("poles" to 4).product?.id).isEqualTo(abb.id)
+
+        val r = rule("exclude", conditions, "class", mccb.name)
+        assertThat(match("poles" to 4).reason).isEqualTo("ruled_out")
+        assertThat(ruleService.setActive(r.id, false, tender.userId).version).isEqualTo(2)
+        assertThat(match("poles" to 4).product?.id).isEqualTo(abb.id)
+
+        em.flush()
+        assertThat(audit.findByEntityAndEntityIdOrderByIdDesc("match_rule", r.id).map { it.action }).containsExactly("rule_switched_off", "rule_created")
+        assertThatThrownBy { jdbc.update("UPDATE audit_event SET action = 'x' WHERE entity_id = ?", r.id) }.hasMessageContaining("cannot be changed or deleted")
     }
 
     // -------------------------------------------------------------------- the index

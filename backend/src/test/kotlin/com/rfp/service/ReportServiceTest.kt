@@ -174,4 +174,13 @@ class ReportServiceTest {
         val ex = assertThrows<NoSuchElementException> { service.exportPdf(99L) }
         assertTrue(ex.message?.contains("99") == true)
     }
+
+    @Test
+    fun `exportXlsx lists what has to be ordered with the matched product`() {
+        val result = makeResult(makeLine(1L, "MCCB, door mounted"), "Breaker", 95).copy(accessories = """[{"ruleId":1,"mpn":"RH-100","productId":7,"name":"handle"},{"ruleId":2,"mpn":"XX-9","productId":null,"name":null}]""")
+        every { tenderRepo.findById(1L) } returns Optional.of(tender)
+        every { matchResultRepo.findByLineTenderId(1L) } returns listOf(result)
+        val cell = XSSFWorkbook(ByteArrayInputStream(service.exportXlsx(1L))).getSheetAt(0).getRow(1).getCell(11)
+        assertEquals("RH-100; XX-9 (not offered by the chosen suppliers)", cell.stringCellValue)
+    }
 }

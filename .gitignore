@@ -21,6 +21,7 @@ frontend/out/
 # Registered source files (rfp.documents.dir)
 documents/
 !backend/src/**/documents/
+!frontend/src/**/documents/
 
 # Local run/debug output
 *.log

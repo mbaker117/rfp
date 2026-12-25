@@ -46,6 +46,9 @@ class RfpControllerTest {
     @MockkBean lateinit var supplierRepo: SupplierRepository
     @MockkBean lateinit var documentStore: com.rfp.service.catalog.DocumentStore
     @MockkBean lateinit var jwtUtil: JwtUtil
+    @MockkBean(relaxed = true) lateinit var ruleRepo: com.rfp.repository.MatchRuleRepository
+    @MockkBean(relaxed = true) lateinit var decisionRepo: com.rfp.repository.MatchDecisionRepository
+    @MockkBean(relaxed = true) lateinit var productRepo: com.rfp.repository.ProductRepository
 
     private val tender = Tender(id = 1L, userId = 1L, filename = "test.pdf", fileType = "pdf", status = "done")
 

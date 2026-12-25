@@ -52,6 +52,9 @@ open class RfpController(
     private val tenderSupplierRepo: TenderSupplierRepository,
     private val supplierRepo: SupplierRepository,
     private val documentStore: DocumentStore,
+    private val ruleRepo: MatchRuleRepository,
+    private val decisionRepo: MatchDecisionRepository,
+    private val productRepo: ProductRepository,
 ) {
     @PostMapping("/upload", consumes = ["multipart/form-data"])
     fun upload(
@@ -102,6 +105,7 @@ open class RfpController(
         matchResultRepo.deleteByLineTenderId(id)
         tenderSupplierRepo.deleteByTenderId(id)
         tenderLineRepo.deleteByTenderId(id)
+        ruleRepo.deleteByScopeAndScopeRef("tender", id.toString())
         tenderRepo.deleteById(id)
         tender.documentId?.let { documentId ->
             tenderRepo.flush()      // so that the deleted tender no longer counts as a user of the file
@@ -157,6 +161,8 @@ open class RfpController(
         val tender = tenderRepo.findById(id).orElseThrow { NoSuchElementException("Tender $id not found") }
         if (tender.userId != userId) return ResponseEntity.status(HttpStatus.FORBIDDEN).build()
         val lines = tenderLineRepo.findByTenderId(id)
+        val decisions = decisionRepo.findByTenderId(id).associateBy { it.lineId }
+        val chosen = productRepo.findAllById(decisions.values.mapNotNull { it.productId }).associateBy { it.id }
         val results = matchResultRepo.findByLineTenderId(id).map { r ->
             mapOf(
                 "lineId" to r.line.id,
@@ -176,7 +182,9 @@ open class RfpController(
                 "explanation" to r.explanation,
                 "lineVerdict" to r.lineVerdict,
                 "rulesApplied" to r.rulesApplied,
-                "accessories" to r.accessories
+                "accessories" to r.accessories,
+                "suggestedProductId" to r.product?.id,
+                "decision" to decisions[r.line.id]?.let { d -> mapOf("outcome" to d.outcome, "productId" to d.productId, "name" to chosen[d.productId]?.name, "mpn" to chosen[d.productId]?.mpn, "decidedAt" to d.decidedAt) }
             )
         }
         return ResponseEntity.ok(mapOf("rfpId" to tender.id, "status" to tender.status, "lineCount" to lines.size, "items" to results,

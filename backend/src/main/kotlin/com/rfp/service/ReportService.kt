@@ -1,7 +1,9 @@
 package com.rfp.service
 
 import com.rfp.domain.Product
+import com.rfp.repository.MatchDecisionRepository
 import com.rfp.repository.MatchResultRepository
+import com.rfp.repository.ProductRepository
 import com.rfp.repository.ProposalLineRepository
 import com.rfp.repository.ProposalRepository
 import com.rfp.repository.TenderLineRepository
@@ -22,7 +24,9 @@ class ReportService(
     private val tenderLineRepo: TenderLineRepository,
     private val matchResultRepo: MatchResultRepository,
     private val proposalRepo: ProposalRepository,
-    private val proposalLineRepo: ProposalLineRepository
+    private val proposalLineRepo: ProposalLineRepository,
+    private val decisionRepo: MatchDecisionRepository,
+    private val productRepo: ProductRepository
 ) {
     private val mapper = com.fasterxml.jackson.databind.ObjectMapper()
 
@@ -33,6 +37,7 @@ class ReportService(
                 .associate { it.line.id to it.selectedProduct }
         } else emptyMap()
         val results = matchResultRepo.findByLineTenderId(tenderId)
+        val decided = decisions(tenderId)
         XSSFWorkbook().use { wb ->
             val sheet = wb.createSheet("Report")
             val header = sheet.createRow(0)
@@ -40,7 +45,7 @@ class ReportService(
                 "Match Type", "Score", "Status", "Price", "Currency", "Alternatives Count", "Also needed")
                 .forEachIndexed { i, h -> header.createCell(i).setCellValue(h) }
             results.forEachIndexed { idx, r ->
-                val product = if (proposalId != null) proposalProductMap[r.line.id] else r.product
+                val product = if (proposalId != null) proposalProductMap[r.line.id] else if (r.line.id in decided) decided[r.line.id] else r.product
                 val row = sheet.createRow(idx + 1)
                 row.createCell(0).setCellValue(r.line.lineNo ?: (idx + 1).toString())
                 row.createCell(1).setCellValue(r.line.description ?: r.line.rawText)
@@ -49,7 +54,7 @@ class ReportService(
                 row.createCell(4).setCellValue(product?.mpn ?: "")
                 row.createCell(5).setCellValue(r.matchType ?: "")
                 row.createCell(6).setCellValue(r.score.toDouble())
-                row.createCell(7).setCellValue(r.status)
+                row.createCell(7).setCellValue(if (proposalId == null && r.line.id in decided) "decided" else r.status)
                 // Price column intentionally empty — filled by human
                 row.createCell(8)
                 row.createCell(9).setCellValue("JOD")
@@ -60,6 +65,13 @@ class ReportService(
             wb.write(out)
             return out.toByteArray()
         }
+    }
+
+    /** What people chose, by line; null for a line they left without a product. */
+    private fun decisions(tenderId: Long): Map<Long, Product?> {
+        val all = decisionRepo.findByTenderId(tenderId)
+        val products = productRepo.findAllById(all.mapNotNull { it.productId }).associateBy { it.id }
+        return all.associate { it.lineId to it.productId?.let(products::get) }
     }
 
     private fun accessories(json: String): String = mapper.readTree(json).joinToString("; ") {
@@ -73,6 +85,7 @@ class ReportService(
                 .associate { it.line.id to it.selectedProduct }
         } else emptyMap()
         val results = matchResultRepo.findByLineTenderId(tenderId)
+        val decided = decisions(tenderId)
         val doc = PDDocument()
         try {
             val arabicFont = try {
@@ -95,12 +108,12 @@ class ReportService(
                     stream.close(); page = PDPage(); doc.addPage(page)
                     stream = PDPageContentStream(doc, page); y = 750f
                 }
-                val product = if (proposalId != null) proposalProductMap[r.line.id] else r.product
+                val product = if (proposalId != null) proposalProductMap[r.line.id] else if (r.line.id in decided) decided[r.line.id] else r.product
                 stream.beginText(); stream.setFont(arabicFont, 9f)
                 stream.newLineAtOffset(50f, y)
                 val desc = (r.line.description ?: r.line.rawText).take(40).padEnd(40)
                 val matched = (product?.name ?: "NOT FOUND").take(30).padEnd(30)
-                stream.showText("$desc | $matched | ${r.score}/100 | ${r.status}")
+                stream.showText("$desc | $matched | ${r.score}/100 | ${if (proposalId == null && r.line.id in decided) "decided" else r.status}")
                 stream.endText(); y -= 18f
             }
             stream.close()

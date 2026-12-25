@@ -18,7 +18,7 @@ fun interface Facts { fun of(field: String): IndexValue? }
  *     {"all": [..]}   {"any": [..]}   {"not": {..}}
  *
  * Operators: `eq`, `in`, `gte`, `lte`, `contains` (a whole word or phrase).
- * Fields of a line: `text`, `class` and its properties. Of a product: `id`, `mpn`, `name`, `brand`, `class`,
+ * Fields of a line: `text` (all of it), `description`, `class` and its properties. Of a product: `id`, `mpn`, `name`, `brand`, `class`,
  * `supplier` and its properties.
  *
  * [test] answers null when a value is not stated. A rule must not treat "we do not know" as yes or as no.
@@ -59,12 +59,12 @@ sealed interface Condition {
     }
 
     companion object {
-        private val TEXTS = setOf("text", "name", "class", "supplier")
+        private val TEXTS = setOf("text", "description", "name", "class", "supplier")
         private val OPS = setOf("eq", "in", "gte", "lte", "contains")
         private val FIELD = Regex("[a-z][a-z0-9_]*")
         private const val MAX_DEPTH = 5
         private const val MAX_PARTS = 50
-        private const val MAX_TEXT = 1_000
+        private const val MAX_TEXT = 10_000
 
         /** Strict: a rule with a misspelt key would otherwise do nothing, and nobody would notice. */
         fun parse(node: JsonNode, depth: Int = 0): Condition {

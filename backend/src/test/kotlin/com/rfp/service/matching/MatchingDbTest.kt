@@ -34,14 +34,14 @@ class MatchingDbTest(
     @Autowired val users: AppUserRepository, @Autowired val tenders: TenderRepository, @Autowired val lines: TenderLineRepository,
     @Autowired val tenderSuppliers: TenderSupplierRepository, @Autowired val suppliers: SupplierRepository, @Autowired val products: ProductRepository,
     @Autowired val classes: ProductClassRepository, @Autowired val defs: AttributeDefRepository, @Autowired val results: MatchResultRepository,
-    @Autowired val prices: ProductPriceRepository, @Autowired val attributes: ProductAttributeRepository, @Autowired val centroids: ClassEmbeddingRepository, @Autowired val aliases: ClassAliasRepository, @Autowired val rules: MatchRuleRepository, @Autowired val audit: AuditEventRepository, @Autowired val em: EntityManager, @Autowired val jdbc: JdbcTemplate,
+    @Autowired val prices: ProductPriceRepository, @Autowired val attributes: ProductAttributeRepository, @Autowired val centroids: ClassEmbeddingRepository, @Autowired val aliases: ClassAliasRepository, @Autowired val rules: MatchRuleRepository, @Autowired val audit: AuditEventRepository, @Autowired val phrases: MatchAliasRepository, @Autowired val corrections: CorrectionRepository, @Autowired val decisions: MatchDecisionRepository, @Autowired val em: EntityManager, @Autowired val jdbc: JdbcTemplate,
 ) {
     private val json = ObjectMapper()
     private lateinit var supplier: Supplier
     private lateinit var mccb: ProductClass
     private lateinit var tender: Tender
     private val index by lazy { MatchIndex(jdbc) }
-    private val engine by lazy { MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, index, HardFilter(jdbc), retriever, Reranker(llm), ClassScoper(classes, ClassMatcher(embeddings, centroids, aliases, classes, products, llm), retriever, llm), ComplianceChecker(HardFilter(jdbc), index, products, jdbc), classes, RuleEngine(rules, jdbc), llm) }
+    private val engine by lazy { MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, index, HardFilter(jdbc), retriever, Reranker(llm), ClassScoper(classes, ClassMatcher(embeddings, centroids, aliases, classes, products, llm), retriever, llm), ComplianceChecker(HardFilter(jdbc), index, products, jdbc), classes, RuleEngine(rules, jdbc), aliasService, llm) }
     private val retriever by lazy { ProductRetriever(jdbc, embeddings) }
 
     /** The class a model picks from the names it is offered; none by default. */
@@ -583,6 +583,147 @@ class MatchingDbTest(
         em.flush()
         assertThat(audit.findByEntityAndEntityIdOrderByIdDesc("match_rule", r.id).map { it.action }).containsExactly("rule_switched_off", "rule_created")
         assertThatThrownBy { jdbc.update("UPDATE audit_event SET action = 'x' WHERE entity_id = ?", r.id) }.hasMessageContaining("cannot be changed or deleted")
+    }
+
+    // ------------------------------------------------- corrections and what they teach (§6.8)
+
+    private val aliasService by lazy { MatchAliasService(phrases, AuditLog(audit)) }
+    private val correcting by lazy { CorrectionService(lines, products, tenderSuppliers, results, decisions, corrections, rules, ruleService, aliasService, engine, AuditLog(audit)) }
+
+    /** A finished tender of a new user, for the supplier of this test. */
+    private fun newTender(client: String? = null, owner: Long = users.save(AppUser(username = "n-${UUID.randomUUID()}", passwordHash = "x")).id): Tender {
+        tender = tenders.save(Tender(userId = owner, filename = "t", fileType = "pdf", status = "done", clientRef = client))
+        tenderSuppliers.save(TenderSupplier(id = TenderSupplierId(tender.id, supplier.id), tender = tender, supplier = supplier))
+        em.flush()
+        return tender
+    }
+
+    private fun choose(on: MatchResult, product: Product, scope: String, reason: String? = "preference", text: String? = null, admin: Boolean = false): DecisionResult =
+        correcting.decide(on.line.tender, on.line.id, DecisionRequest(productId = product.id, reason = reason, learnScope = scope, aliasText = text), on.line.tender.userId, admin).also { em.flush() }
+
+    @Test
+    fun `a synonym taught in one tender changes the next one, for somebody else, until it is switched off`() {
+        val first = product("board breaker standard", "poles" to 4)
+        val usual = product("X200 compact", "poles" to 4)
+        newTender()
+        val before = match("poles" to 4, description = "usual board breaker, 4 poles")
+        assertThat(before.product?.id).isEqualTo(first.id)
+        val learned = choose(before, usual, "alias_global", text = "Usual board-breaker", admin = true).learned!!
+        assertThat(learned.status).isEqualTo("applied")
+
+        newTender()
+        val after = match("poles" to 4, description = "3.7 the USUAL board breaker for the roof")
+        assertThat(after.let { listOf(it.product?.id, it.matchType, it.status) }).containsExactly(usual.id, "exact", "matched")
+        assertThat(match("poles" to 3, description = "usual board breaker").let { it.product?.id to it.reason }).describedAs("still checked").isEqualTo(usual.id to "named_product_deviates")
+
+        aliasService.setStatus(learned.id, "off", tender.userId)
+        assertThat(match("poles" to 4, description = "the usual board breaker for the roof").product?.id).isEqualTo(first.id)
+    }
+
+    @Test
+    fun `an ordinary user's synonym waits for an admin, and a second meaning never replaces the first by itself`() {
+        product("board breaker standard", "poles" to 4)
+        val (usual, rival) = product("X200", "poles" to 4) to product("Y300", "poles" to 4)
+        newTender()
+        val line = match("poles" to 4, description = "usual board breaker")
+        val asked = choose(line, usual, "alias_global").learned!!
+        assertThat(asked.status).isEqualTo("pending")
+        assertThat(match("poles" to 4, description = "usual board breaker").product?.id).isNotEqualTo(usual.id)
+        aliasService.setStatus(asked.id, "active", tender.userId)
+        assertThat(match("poles" to 4, description = "usual board breaker").product?.id).isEqualTo(usual.id)
+
+        val other = choose(match("poles" to 4, description = "usual board breaker"), rival, "alias_global", admin = true).learned!!
+        assertThat(other.status).isEqualTo("conflict")
+        assertThat(match("poles" to 4, description = "usual board breaker").product?.id).isEqualTo(usual.id)
+        aliasService.setStatus(other.id, "active", tender.userId)
+        em.flush()
+        assertThat(phrases.findById(asked.id).get().let { it.status to it.version }).isEqualTo("off" to 3)
+        assertThat(match("poles" to 4, description = "usual board breaker").product?.id).isEqualTo(rival.id)
+    }
+
+    @Test
+    fun `always for this client reaches that client's next tender and no other, and only this user's`() {
+        val first = product("board breaker standard", "poles" to 4)
+        val liked = product("X200 compact", "poles" to 4)
+        val me = newTender("Amman Water").userId
+        val learned = choose(match("poles" to 4, description = "Board breaker, 4P"), liked, "client").learned!!
+        assertThat(learned.status).isEqualTo("applied")
+
+        fun next(client: String?, owner: Long) = newTender(client, owner).let { match("poles" to 4, description = "board breaker 4p").product?.id }
+        assertThat(next("AMMAN WATER", me)).isEqualTo(liked.id)
+        assertThat(next("Somebody else", me)).isEqualTo(first.id)
+        val stranger = users.save(AppUser(username = "s-${UUID.randomUUID()}", passwordHash = "x")).id
+        assertThat(next("Amman Water", stranger)).isEqualTo(first.id)
+        ruleService.share(learned.id, me)
+        assertThat(next("Amman Water", stranger)).isEqualTo(liked.id)
+    }
+
+    @Test
+    fun `only this tender covers its other lines with the same words, and a changed mind replaces the first`() {
+        val first = product("board breaker standard", "poles" to 4)
+        val (one, two) = product("X200", "poles" to 4) to product("Y300", "poles" to 4)
+        newTender()
+        val twin = match("poles" to 4, description = "Board breaker")
+        val line = match("poles" to 4, description = "board breaker")
+        choose(line, one, "tender")
+        assertThat(results.findByLineId(twin.line.id)?.product?.id).isEqualTo(one.id)
+        choose(results.findByLineId(line.line.id)!!, two, "tender")
+        assertThat(results.findByLineId(twin.line.id)?.product?.id).isEqualTo(two.id)
+        assertThat(rules.findByActiveTrue().filter { it.scopeRef == tender.id.toString() }).hasSize(1)
+        newTender()
+        assertThat(match("poles" to 4, description = "board breaker").product?.id).isEqualTo(first.id)
+    }
+
+    @Test
+    fun `a choice that complies less stands for its line, and the user is told it will not carry over`() {
+        val right = product("board breaker", "poles" to 4)
+        val wrong = product("X200", "poles" to 3)
+        newTender("C")
+        val line = match("poles" to 4, description = "breaker for the board")
+        val result = choose(line, wrong, "client", "other")
+        assertThat(result.verdict?.lineVerdict).isEqualTo(Answer.DEVIATION)
+        assertThat(result.learned!!.let { it.status to it.message }).isEqualTo("no_effect" to "Remembered, but the next match still suggests board breaker, because it meets more of what the line asks for.")
+        assertThat(decisions.findByLineId(line.line.id)?.productId).isEqualTo(wrong.id)
+        assertThat(results.findByLineId(line.line.id)?.product?.id).describedAs("the suggestion stays the system's").isEqualTo(right.id)
+        correcting.undo(tender, line.line.id, tender.userId)
+        em.clear()
+        assertThat(decisions.findByLineId(line.line.id)).isNull()
+    }
+
+    @Test
+    fun `the wrong kind of product teaches the kind, although the reading was sure`() {
+        val pump = classes.save(ProductClass(name = "Pump-${UUID.randomUUID()}"))
+        val right = products.save(Product(supplier = supplier, productClass = pump, name = "jockey unit", source = "upload", attributes = """{"poles":4}"""))
+        product("jockey breaker", "poles" to 4)
+        newTender()
+        choose(match("poles" to 4, description = "jockey set for fire line", contract = reading(0.95)), right, "alias_global", "wrong_class", "jockey set", admin = true)
+        newTender()
+        assertThat(match("poles" to 4, description = "Jockey set, roof", contract = reading(0.95)).product?.id).isEqualTo(right.id)
+    }
+
+    @Test
+    fun `every correction is kept with what was passed over, and price teaches nothing about the match`() {
+        val first = product("board breaker standard", "poles" to 4)
+        val (second, third) = product("board breaker X", "poles" to 4) to product("breaker Y", "poles" to 4)
+        newTender()
+        val line = match("poles" to 4, description = "board breaker standard type")
+        assertThatThrownBy { choose(line, second, "none", reason = null) }.hasMessageContaining("Say why")
+        assertThatThrownBy { choose(line, second, "alias_global", "price") }.hasMessageContaining("cannot be learned from price")
+        assertThatThrownBy { choose(line, second, "client") }.hasMessageContaining("which client")
+        assertThatThrownBy { choose(line, second, "alias_global", text = "breaker") }.hasMessageContaining("at least two words")
+        assertThatThrownBy { choose(line, second, "alias_global", text = "garden hose") }.hasMessageContaining("words from this line")
+
+        choose(line, second, "none", "price")
+        val kept = corrections.findByLineIdOrderById(line.line.id).single()
+        assertThat(kept.let { listOf(it.suggestedProductId, it.chosenProductId, it.relevance) }).containsExactly(first.id, second.id, false)
+        assertThat(kept.rejectedProductIds.toSet()).isEqualTo(setOf(first.id, third.id))
+        assertThat(json.readTree(kept.lineContext)["attributes"]["poles"].asInt()).isEqualTo(4)
+
+        val agreed = match("poles" to 4, description = "board breaker standard thing")
+        choose(agreed, first, "none", reason = null)
+        assertThat(corrections.findByLineIdOrderById(agreed.line.id)).describedAs("agreeing is not a correction").isEmpty()
+        val elsewhere = products.save(Product(supplier = suppliers.save(Supplier(name = "E-${UUID.randomUUID()}")), name = "z", source = "upload"))
+        assertThatThrownBy { choose(agreed, elsewhere, "none") }.hasMessageContaining("not found")
     }
 
     // -------------------------------------------------------------------- the index

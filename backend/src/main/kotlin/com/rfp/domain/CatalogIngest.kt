@@ -26,5 +26,7 @@ data class CatalogIngest(
     /** Compared with the live catalog instead of written to it (§4.3). */
     val staged: Boolean = false,
     /** The whole document was read. */
-    val complete: Boolean = false
+    val complete: Boolean = false,
+    /** The provider's batch this run waited or waits for (status `WAITING`). */
+    val batchId: String? = null
 )

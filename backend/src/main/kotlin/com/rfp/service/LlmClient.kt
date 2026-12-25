@@ -43,6 +43,18 @@ interface PromptCaching {
     fun callCaching(systemPrompt: String, userMessage: String, image: LlmImage? = null): LlmResponse
 }
 
+/** [id] comes back with the answer: up to 64 letters, digits, `-` and `_`. */
+data class BatchRequest(val id: String, val systemPrompt: String, val userMessage: String)
+
+/** A provider that answers many requests within a day for half the price. */
+interface Batching {
+    /** @return the batch's id */
+    fun submitBatch(requests: List<BatchRequest>): String
+    fun batchEnded(batchId: String): Boolean
+    /** By request id; one that failed or expired is null. */
+    fun batchAnswers(batchId: String): Map<String, LlmResponse?>
+}
+
 /** A picture sent with a prompt. */
 class LlmImage(val bytes: ByteArray, val mediaType: String) {
     fun base64(): String = java.util.Base64.getEncoder().encodeToString(bytes)

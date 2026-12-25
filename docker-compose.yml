@@ -64,6 +64,7 @@ services:
       RFP_LLM_PROVIDER: ${RFP_LLM_PROVIDER:-anthropic}
       RFP_LLM_API_KEY: ${RFP_LLM_API_KEY:-}
       RFP_LLM_MODEL: ${RFP_LLM_MODEL:-claude-sonnet-4-6}
+      RFP_CATALOG_BATCH: ${RFP_CATALOG_BATCH:-false}
       # Not a depends_on: the backend works without Docling, anchoring values to pages instead of cells.
       RFP_DOCLING_BASE_URL: http://docling:5001
       RFP_DOCUMENTS_DIR: /data/documents

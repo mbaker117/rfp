@@ -196,7 +196,7 @@ export interface LineEdit {
 
 export interface JobStatus {
   id: number;
-  status: 'PENDING' | 'RUNNING' | 'DONE' | 'FAILED';
+  status: 'PENDING' | 'RUNNING' | 'WAITING' | 'DONE' | 'FAILED';
   error?: string;
 }
 

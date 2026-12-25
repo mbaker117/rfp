@@ -55,8 +55,9 @@ open class CatalogRefreshService(
 
     enum class Group { ALL, NEW, PRICES, MISSING }
 
-    /** [known]: differences a person has already turned down for the same value. [current]: nothing is left to decide. */
-    data class Staged(val counts: Map<Change, Int>, val known: Int, val current: Boolean)
+    /** [known]: differences a person has already turned down for the same value. [current]: nothing is left to decide.
+     * [unsourced]: products this edition confirms as they are, whose values nobody could trace so far. */
+    data class Staged(val counts: Map<Change, Int>, val known: Int, val current: Boolean, val unsourced: Set<Long> = emptySet())
 
     /** [left]: differences of the group that only a decision about each one can settle. [toAnchor]: products whose values need a source. */
     data class Bulk(val applied: Int, val left: Int, val toAnchor: Set<Long>)
@@ -82,6 +83,7 @@ open class CatalogRefreshService(
         val refusedNew = stagedRepo.findAllById(refused.filter { it.change == Change.NEW }.mapNotNull { it.stagedId }).map(::keyOf).toSet()
 
         var known = 0
+        val unsourced = mutableSetOf<Long>()
         val found = mutableListOf<CatalogDiff>()
         live.entries.chunked(BATCH).forEach { batch ->
             val ids = batch.map { it.key }
@@ -94,6 +96,8 @@ open class CatalogRefreshService(
                 val (old, new) = differences(product, e, rows[id].orEmpty().mapNotNull { r -> names[r.attrDefId]?.let { it to r } }.toMap(), price[id])
                     .partition { Triple(id, it.field, it.newValue) in refusedValues }
                 known += old.size
+                // The file states the same values, so it is a source for them.
+                if (old.isEmpty() && new.isEmpty() && rows[id].orEmpty().let { r -> r.isEmpty() || r.any { !it.anchored } }) unsourced += id
                 if (new.isNotEmpty()) { val row = save(ingest, e); found += new.map { it.copy(ingestId = ingest.id, stagedId = row.id) } }
             }
         }
@@ -108,7 +112,7 @@ open class CatalogRefreshService(
         }
         diffs.saveAll(found)
         diffs.flush()
-        return Staged(found.groupingBy { it.change }.eachCount(), known, current = complete && diffs.findStaged(supplierId, Resolution.PENDING).isEmpty())
+        return Staged(found.groupingBy { it.change }.eachCount(), known, current = complete && diffs.findStaged(supplierId, Resolution.PENDING).isEmpty(), unsourced)
     }
 
     /** What an older edition still asks is asked again by this one, for every product this one covers. */

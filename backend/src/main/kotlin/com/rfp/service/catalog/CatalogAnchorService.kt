@@ -110,16 +110,52 @@ open class CatalogAnchorService(
         }
     }
 
+    /**
+     * The same for a spreadsheet: a value is anchored to its cell, or to the row that names its product. A product no
+     * row names gets no anchor, because "somewhere in this file" is not a place anybody can check.
+     */
+    open fun publishSheet(source: Source, productIds: Set<Long>, created: Set<Long> = emptySet(), log: (String) -> Unit = {}): Summary {
+        if (productIds.isEmpty()) return Summary(0, 0, 0)
+        val rows = SheetRows.of(source.bytes)
+        val products = productIds.chunked(LOOKUP_BATCH).flatMap { productRepo.findAllById(it) }
+        val places = products.mapNotNull { p -> attributesOf(p).let { specs -> rows.find(identifiersOf(p, specs), specs.values) }?.let { p.id to it } }.toMap()
+        val defsByClass = mutableMapOf<Long, List<AttributeDef>>()
+        var values = 0
+        var cells = 0
+        products.filter { it.id in places }.chunked(LOOKUP_BATCH).forEach { batch ->
+            val (written, exact) = publishAll(batch, source, created, defsByClass) { product -> { _, value -> places.getValue(product.id).placeOf(value) } }
+            values += written
+            cells += exact
+        }
+        if (places.size < products.size) log("${products.size - places.size} product(s) are in no row under their own number; their values have no source anchor")
+        log("Source anchors: $values value(s) on ${places.size} product(s), $cells to a cell")
+        return Summary(places.size, values, cells)
+    }
+
+    /** Where a value stands: the anchor, the words there, and whether it is the value itself or only its surroundings. */
+    internal data class Place(val anchor: String, val span: String?, val exact: Boolean)
+
     private fun publishPage(
         products: List<Product>, page: Int, locator: TableCellLocator, source: Source,
         created: Set<Long>, defsByClass: MutableMap<Long, List<AttributeDef>>,
+    ): Pair<Int, Int> = publishAll(products, source, created, defsByClass) { product ->
+        val row = identifiersOf(product, attributesOf(product)).firstNotNullOfOrNull { locator.rowOf(it) }
+        val place: (String, Any) -> Place = { name, value ->
+            row?.let { locator.cellOf(it, name, value) }?.let { Place(it.toJson(), it.cell.text, exact = true) } ?: Place("""{"page":$page}""", null, exact = false)
+        }
+        place
+    }
+
+    private fun publishAll(
+        products: List<Product>, source: Source, created: Set<Long>, defsByClass: MutableMap<Long, List<AttributeDef>>,
+        places: (Product) -> (String, Any) -> Place,
     ): Pair<Int, Int> {
         val existing = attributeRepo.findByProductIdIn(products.map { it.id }).groupBy { it.productId }
         var cells = 0
         var values = 0
         val outcomes = products.map { product ->
             val defs = product.productClass?.id?.let { id -> defsByClass.getOrPut(id) { attrDefRepo.findByProductClassId(id) } }.orEmpty()
-            val candidates = candidates(product, defs, page, locator, source.documentId)
+            val candidates = candidates(product, defs, places(product), source.documentId)
             values += candidates.size
             cells += candidates.count { it.second }
             val current = existing[product.id].orEmpty()
@@ -142,13 +178,12 @@ open class CatalogAnchorService(
 
     /** One candidate per spec that has a definition, with whether it is anchored to a cell. */
     private fun candidates(
-        product: Product, defs: List<AttributeDef>, page: Int, locator: TableCellLocator, documentId: Long?,
+        product: Product, defs: List<AttributeDef>, place: (String, Any) -> Place, documentId: Long?,
     ): List<Pair<ProductAttribute, Boolean>> {
         val attributes = attributesOf(product)
-        val row = identifiersOf(product, attributes).firstNotNullOfOrNull { locator.rowOf(it) }
         return defs.mapNotNull { def ->
             val value = attributes[def.name] ?: return@mapNotNull null
-            val anchor = row?.let { locator.cellOf(it, def.name, value) }
+            val found = place(def.name, value)
             val number = if (def.datatype == "numeric") SpecNumbers.parse(value)?.let { BigDecimal.valueOf(it) } else null
             val bool = if (number == null) value as? Boolean else null
             val text = if (number == null && bool == null) value.toString().takeIf { it.isNotBlank() } ?: return@mapNotNull null else null
@@ -161,11 +196,11 @@ open class CatalogAnchorService(
                 unit = def.canonicalUnit.takeIf { number != null },
                 valueCanonical = number,    // the import has already converted it to the canonical unit
                 provenance = Provenance.LLM_PARSE,
-                confidence = if (anchor != null) CONFIDENCE_IN_CELL else CONFIDENCE_ON_PAGE,
+                confidence = if (found.exact) CONFIDENCE_IN_CELL else CONFIDENCE_ON_PAGE,
                 sourceDocumentId = documentId,
-                sourceAnchor = anchor?.toJson() ?: """{"page":$page}""",
-                sourceSpan = anchor?.cell?.text,
-            ) to (anchor != null)
+                sourceAnchor = found.anchor,
+                sourceSpan = found.span,
+            ) to found.exact
         }
     }
 

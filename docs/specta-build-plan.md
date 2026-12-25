@@ -315,12 +315,25 @@ Exit: a pilot engineer says "I would submit this" on a historical tender.
 
 | # | Deliverable | Spec | Status |
 |---|---|---|---|
-| P5.1 | Compliance & deviation matrix (.xlsx + .docx) | §7 | MISSING |
-| P5.2 | Submittal pack: cover letter, TOC, cut sheets from `datasheet_document_id` + page ranges, deviation schedule, gap report | §7 | MISSING |
-| P5.3 | Traceability appendix + JSON sidecar | §7 | MISSING |
-| P5.4 | Template system with strict placeholder contract, hard-fail on unresolved, RTL runs | §7 | MISSING |
-| P5.5 | Output metadata embedding input hashes for byte-reproducibility | §7 | MISSING |
-| P5.6 | Quote workbook with the unit-price column left empty | §7 | **DONE** (the rest of the workbook's features are not) |
+| P5.1 | Compliance & deviation matrix (.xlsx + .docx) | §7 | **DONE** — `ComplianceMatrix`; remarks are phrased by code, not by a model |
+| P5.2 | Submittal pack: cover letter, TOC, cut sheets, deviation schedule, gap report | §7 | **DONE** — `SubmittalPack`, `LetterWriter`; data sheets are in `product_datasheet` (V33), per tender or shared by an admin |
+| P5.3 | Traceability appendix + JSON sidecar | §7 | **DONE** — last part of the pack, and `source-trail.json` |
+| P5.4 | Template system with strict placeholder contract, hard-fail on unresolved, RTL runs | §7 | **DONE** — `TemplateContract`, `Templates` (V35) for letter, matrix and quote; the pack keeps the built-in layout |
+| P5.5 | Output metadata embedding input hashes for byte-reproducibility | §7 | **DONE** — a revision keeps its snapshot, and rendering it again gives the same bytes |
+| P5.6 | Quote workbook with the unit-price column left empty | §7 | **DONE** |
+
+### P5 exit criterion: open, it needs a person (2026-12-25)
+
+P5 is built (PRs #49-#54). The exit is a pilot engineer saying *"I would submit this"* on a historical tender. Nobody has seen
+these documents on real data: they were checked on made-up tenders, in Word, Excel and as drawn pages, in both languages.
+
+- **What an engineer should judge first:** the order and wording of the pack, the Arabic wording, and whether the gap report is
+  something they would hand over or keep.
+- **Older imports have no sources.** A value imported before anchors existed has no source on file, so documents that use it stay
+  drafts until the catalog is imported again or a reviewer confirms the value. Word catalogs never get anchors.
+- **Property labels are English** in Arabic documents, because a definition has one label.
+- **No paid call was made.** How well a real model writes the letter is unknown; the checks on it, and the plain letter behind it,
+  are tested.
 
 ## P6 — refresh, batching, cost, hardening
 

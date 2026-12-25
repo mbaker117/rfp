@@ -145,7 +145,7 @@ object SubmittalPack {
         private fun schedule() {
             section("schedule")
             out.table(listOf(0.8f, 4f, 1f, 3.6f, 1.6f, 1f), listOf("item", "description", "qty", "offered_product", "verdict", "cut_sheet").map { w[it] }, d.lines.map { line ->
-                PdfRow(listOf(line.lineNo, line.description, listOfNotNull(line.qty?.let { w.number(it) }, line.unit).joinToString(" "), w.outcome(line) + also(line), w.verdict(line.verdict), page(plan.sheets[line.lineId]?.first)),
+                PdfRow(listOf(line.lineNo, line.description, listOfNotNull(line.qty?.let { w.number(it) }, line.unit).joinToString(" "), w.offered(line) + also(line), w.verdict(line.verdict), page(plan.sheets[line.lineId]?.first)),
                     fills = listOfNotNull(fill(line.verdict)?.let { 4 to it }).toMap())
             })
         }
@@ -236,6 +236,7 @@ object SubmittalPack {
             "${w["not_found"]}: ${w.reason(line.reason)}".takeIf { line.outcome == Outcome.NOT_FOUND },
             w["no_bid"].takeIf { line.outcome == Outcome.NO_BID },
             w["gap.no_sheet"].takeIf { line.product != null && line.sheets.isEmpty() },
+            w.stale(line),
             open.takeIf { it.isNotEmpty() }?.let { "${w["gap.unconfirmed"]}: ${it.joinToString(if (w.rtl) "، " else ", ") { r -> w.label(r) }}" },
             line.accessories.filterNot { it.offered }.takeIf { it.isNotEmpty() }?.let { "${w["gap.accessory"]}: ${it.joinToString(", ") { a -> a.mpn }}" },
         ).map { line to it }

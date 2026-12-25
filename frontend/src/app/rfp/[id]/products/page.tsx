@@ -297,6 +297,7 @@ function LinePanel({ item, rfpId, token, busy, pending, form, onChoose, onUndo }
               </>
             ) : <p className="text-sm text-slate-700">No product.</p>}
             {reasonText(item) && <p className="text-xs text-amber-800">{reasonText(item)}</p>}
+            {item.stalenessNote && <p className="text-xs text-amber-800">{item.stalenessNote}</p>}
             {accessories.map(a => (
               <p key={a.mpn} className={`text-xs ${a.productId ? 'text-slate-700' : 'text-red-700'}`}>Also needed: {a.name ?? a.mpn}{!a.productId && ', which none of the chosen suppliers offers'}</p>
             ))}

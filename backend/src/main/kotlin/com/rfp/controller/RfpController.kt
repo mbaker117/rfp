@@ -4,6 +4,7 @@ import com.rfp.domain.Tender
 import com.rfp.domain.TenderSupplier
 import com.rfp.domain.TenderSupplierId
 import com.rfp.repository.*
+import com.rfp.service.catalog.CatalogAge
 import com.rfp.service.MatchingEngineService
 import com.rfp.service.ReportService
 import com.rfp.service.TenderExtractionService
@@ -58,6 +59,7 @@ open class RfpController(
     private val decisionRepo: MatchDecisionRepository,
     private val productRepo: ProductRepository,
     private val documents: DocumentService,
+    private val age: CatalogAge,
 ) {
     @PostMapping("/upload", consumes = ["multipart/form-data"])
     fun upload(
@@ -186,6 +188,8 @@ open class RfpController(
                 "rulesApplied" to r.rulesApplied,
                 "accessories" to r.accessories,
                 "suggestedProductId" to r.product?.id,
+                // How old our knowledge of the product is, when that is too long (§6.5).
+                "stalenessNote" to age.note((decisions[r.line.id]?.let { chosen[it.productId] } ?: r.product)?.supplier?.catalogAsOf),
                 "route" to Route.effective(r.route, r.line.needsReview),
                 "confidence" to r.confidence,
                 "confidenceSignals" to r.confidenceSignals,

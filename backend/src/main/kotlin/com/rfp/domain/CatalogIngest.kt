@@ -22,5 +22,9 @@ data class CatalogIngest(
     val finishedAt: Instant? = null,
     val stepLog: String? = null,
     /** The registered source file this run read (§4.2 A1), so its values' anchors resolve to real bytes. */
-    val documentId: Long? = null
+    val documentId: Long? = null,
+    /** Compared with the live catalog instead of written to it (§4.3). */
+    val staged: Boolean = false,
+    /** The whole document was read. */
+    val complete: Boolean = false
 )

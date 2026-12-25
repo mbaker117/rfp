@@ -19,6 +19,9 @@ interface ProductRepository : JpaRepository<Product, Long> {
     fun findBySupplierIdAndMpnIgnoreCase(supplierId: Long, mpn: String): Product?
     fun findBySupplierIdAndNameIgnoreCase(supplierId: Long, name: String): Product?
     fun findBySupplierId(supplierId: Long): List<Product>
+    @Query("select distinct p.supplier.id from Product p")
+    fun supplierIds(): List<Long>
+    fun existsBySupplierId(supplierId: Long): Boolean
     fun findByProductClassId(classId: Long): List<Product>
 
     /**

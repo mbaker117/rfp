@@ -29,7 +29,11 @@ data class Supplier(
     val crawlMaxUrls: Int? = null,
     val crawlMaxDurationMinutes: Int? = null,
     val crawlRobotsFailClosed: Boolean? = null,
-    val createdAt: Instant = Instant.now()
+    val createdAt: Instant = Instant.now(),
+    /** How often a new edition should be looked for (§4.3). */
+    val refreshDays: Int = 30,
+    /** When the live catalog was last known to be what the supplier publishes. */
+    val catalogAsOf: Instant? = null
 ) {
     override fun equals(other: Any?) = other is Supplier && id == other.id
     override fun hashCode() = id.hashCode()

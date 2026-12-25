@@ -105,7 +105,7 @@ object QuoteWorkbook {
         "deviations" to if (line.product == null) w.reason(line.reason).takeIf { line.outcome == Outcome.NOT_FOUND }.orEmpty() else open(line, w),
         "alternates" to line.alternates.joinToString("\n") { a -> listOfNotNull(a.mpn, a.name).joinToString(" ") + (a.verdict?.let { " (${w.verdict(it)})" } ?: "") },
         "decision" to if (!line.decided) "" else when (line.outcome) { Outcome.PRODUCT -> w["decision.offer"]; Outcome.NO_BID -> w["decision.no_bid"]; Outcome.NOT_FOUND -> "" },
-        "also_needed" to line.accessories.joinToString("\n") { w.accessory(it) }, "flags" to flags(line).joinToString("\n") { w["flag.$it"] }, "as_printed" to line.rawText,
+        "also_needed" to line.accessories.joinToString("\n") { w.accessory(it) }, "flags" to (flags(line).map { w["flag.$it"] } + listOfNotNull(w.stale(line))).joinToString("\n"), "as_printed" to line.rawText,
     )
 
     private fun write(row: Row, line: DossierLine, w: Wording, styles: Styles) {

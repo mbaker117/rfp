@@ -128,6 +128,7 @@ export function ReportTable({ items }: { items: MatchResultItem[] }) {
                   <StatusBadge status={item.status} />
                   <VerdictChip verdict={item.lineVerdict} />
                   {reasonText(item) && <span className="block mt-1 text-xs text-slate-500">{reasonText(item)}</span>}
+                  {item.stalenessNote && <span className="block mt-1 text-xs text-amber-800">{item.stalenessNote}</span>}
                   {item.needsReview && <span className="block mt-1 text-xs text-amber-800">needs review</span>}
                 </td>
                 <td className="px-4 py-3 text-slate-700">

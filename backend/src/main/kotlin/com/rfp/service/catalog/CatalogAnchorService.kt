@@ -10,7 +10,6 @@ import com.rfp.repository.AttributeDefRepository
 import com.rfp.repository.CatalogDiffRepository
 import com.rfp.repository.ProductAttributeRepository
 import com.rfp.repository.ProductRepository
-import com.rfp.service.SpecNumbers
 import com.rfp.service.catalog.docling.DoclingClient
 import com.rfp.service.catalog.docling.ParsedTable
 import com.rfp.service.catalog.docling.TableCellLocator
@@ -21,7 +20,6 @@ import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
 import java.io.ByteArrayOutputStream
-import java.math.BigDecimal
 
 /**
  * Publishes an import's specs to `product_attribute` with the place on the page each was read from (§4.2 A3
@@ -61,6 +59,8 @@ open class CatalogAnchorService(
         source: Source,
         pagesByProduct: Map<Long, IntRange>,
         created: Set<Long> = emptySet(),
+        /** Raise no review items: the values were just agreed to. */
+        quiet: Boolean = false,
         log: (String) -> Unit = {},
     ): Summary {
         if (pagesByProduct.isEmpty()) return Summary(0, 0, 0)
@@ -99,7 +99,7 @@ open class CatalogAnchorService(
                 }
                 for (page in pages) {
                     val locator = TableCellLocator(tables.filter { it.page == page })
-                    val (written, cells) = publishPage(byPage.getValue(page), page, locator, source, created, defsByClass)
+                    val (written, cells) = publishPage(byPage.getValue(page), page, locator, source, created, defsByClass, quiet)
                     values += written
                     cellAnchored += cells
                 }
@@ -114,7 +114,7 @@ open class CatalogAnchorService(
      * The same for a spreadsheet: a value is anchored to its cell, or to the row that names its product. A product no
      * row names gets no anchor, because "somewhere in this file" is not a place anybody can check.
      */
-    open fun publishSheet(source: Source, productIds: Set<Long>, created: Set<Long> = emptySet(), log: (String) -> Unit = {}): Summary {
+    open fun publishSheet(source: Source, productIds: Set<Long>, created: Set<Long> = emptySet(), quiet: Boolean = false, log: (String) -> Unit = {}): Summary {
         if (productIds.isEmpty()) return Summary(0, 0, 0)
         val rows = SheetRows.of(source.bytes)
         val products = productIds.chunked(LOOKUP_BATCH).flatMap { productRepo.findAllById(it) }
@@ -123,7 +123,7 @@ open class CatalogAnchorService(
         var values = 0
         var cells = 0
         products.filter { it.id in places }.chunked(LOOKUP_BATCH).forEach { batch ->
-            val (written, exact) = publishAll(batch, source, created, defsByClass) { product -> { _, value -> places.getValue(product.id).placeOf(value) } }
+            val (written, exact) = publishAll(batch, source, created, defsByClass, quiet) { product -> { _, value -> places.getValue(product.id).placeOf(value) } }
             values += written
             cells += exact
         }
@@ -137,8 +137,8 @@ open class CatalogAnchorService(
 
     private fun publishPage(
         products: List<Product>, page: Int, locator: TableCellLocator, source: Source,
-        created: Set<Long>, defsByClass: MutableMap<Long, List<AttributeDef>>,
-    ): Pair<Int, Int> = publishAll(products, source, created, defsByClass) { product ->
+        created: Set<Long>, defsByClass: MutableMap<Long, List<AttributeDef>>, quiet: Boolean,
+    ): Pair<Int, Int> = publishAll(products, source, created, defsByClass, quiet) { product ->
         val row = identifiersOf(product, attributesOf(product)).firstNotNullOfOrNull { locator.rowOf(it) }
         val place: (String, Any) -> Place = { name, value ->
             row?.let { locator.cellOf(it, name, value) }?.let { Place(it.toJson(), it.cell.text, exact = true) } ?: Place("""{"page":$page}""", null, exact = false)
@@ -147,7 +147,7 @@ open class CatalogAnchorService(
     }
 
     private fun publishAll(
-        products: List<Product>, source: Source, created: Set<Long>, defsByClass: MutableMap<Long, List<AttributeDef>>,
+        products: List<Product>, source: Source, created: Set<Long>, defsByClass: MutableMap<Long, List<AttributeDef>>, quiet: Boolean,
         places: (Product) -> (String, Any) -> Place,
     ): Pair<Int, Int> {
         val existing = attributeRepo.findByProductIdIn(products.map { it.id }).groupBy { it.productId }
@@ -169,7 +169,7 @@ open class CatalogAnchorService(
             )
             // A product that existed before its specs had rows is being filled in, not discovered. Without this the
             // first import after this change would put the whole catalog in the review queue as new.
-            if (current.isEmpty() && product.id !in created) outcome.copy(diffs = emptyList()) else outcome
+            if (quiet || current.isEmpty() && product.id !in created) outcome.copy(diffs = emptyList()) else outcome
         }
         attributeRepo.saveAll(outcomes.flatMap { it.toWrite })
         diffRepo.saveAll(outcomes.flatMap { it.diffs })
@@ -184,23 +184,8 @@ open class CatalogAnchorService(
         return defs.mapNotNull { def ->
             val value = attributes[def.name] ?: return@mapNotNull null
             val found = place(def.name, value)
-            val number = if (def.datatype == "numeric") SpecNumbers.parse(value)?.let { BigDecimal.valueOf(it) } else null
-            val bool = if (number == null) value as? Boolean else null
-            val text = if (number == null && bool == null) value.toString().takeIf { it.isNotBlank() } ?: return@mapNotNull null else null
-            ProductAttribute(
-                productId = product.id,
-                attrDefId = def.id,
-                valueNum = number,
-                valueText = text,
-                valueBool = bool,
-                unit = def.canonicalUnit.takeIf { number != null },
-                valueCanonical = number,    // the import has already converted it to the canonical unit
-                provenance = Provenance.LLM_PARSE,
-                confidence = if (found.exact) CONFIDENCE_IN_CELL else CONFIDENCE_ON_PAGE,
-                sourceDocumentId = documentId,
-                sourceAnchor = found.anchor,
-                sourceSpan = found.span,
-            ) to found.exact
+            val row = AttributeValues.row(product.id, def, value, Provenance.LLM_PARSE, if (found.exact) CONFIDENCE_IN_CELL else CONFIDENCE_ON_PAGE) ?: return@mapNotNull null
+            row.copy(sourceDocumentId = documentId, sourceAnchor = found.anchor, sourceSpan = found.span) to found.exact
         }
     }
 
@@ -211,6 +196,12 @@ open class CatalogAnchorService(
     /** Most specific first, in the order the import itself identifies a product. */
     private fun identifiersOf(product: Product, attributes: Map<String, Any>) =
         listOfNotNull(attributes["item_no"]?.toString(), product.mpn).map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** The one of [pages] that prints one of [identifiers], else the first. */
+    open fun pageOf(pdf: ByteArray, identifiers: List<String>, pages: IntRange): Int = Loader.loadPDF(pdf).use { file ->
+        val text = PageText(file)
+        identifiers.filter { it.isNotBlank() }.firstNotNullOfOrNull { id -> pages.firstOrNull { text.prints(it, id) } } ?: pages.first
+    }
 
     /** The page printing the product's number, or the first page of its chunk when no page prints it. */
     private fun pageOf(product: Product, pages: IntRange, text: PageText): Int {

@@ -1,6 +1,13 @@
 package com.rfp.controller
 
+import com.fasterxml.jackson.core.type.TypeReference
+import com.fasterxml.jackson.databind.ObjectMapper
 import com.rfp.domain.CatalogDiff
+import com.rfp.domain.StagedProduct
+import com.rfp.repository.CatalogIngestRepository
+import com.rfp.repository.StagedProductRepository
+import com.rfp.service.catalog.CatalogAnchorService
+import com.rfp.service.catalog.CatalogRefreshService
 import com.rfp.repository.ProductAttributeRepository
 import com.rfp.repository.ProductRepository
 import com.rfp.service.catalog.CatalogReviewService
@@ -9,6 +16,7 @@ import com.rfp.service.catalog.SourceCropRenderer
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.security.access.prepost.PreAuthorize
+import org.springframework.security.core.Authentication
 import org.springframework.web.bind.annotation.*
 import java.util.UUID
 
@@ -27,6 +35,10 @@ data class ReviewItemDto(
     /** True when a source crop can be rendered for this item; the UI hides the panel when it cannot. */
     val hasCrop: Boolean,
     val createdAt: String,
+    /** True when nothing has been written yet and the decision is what applies it. */
+    val staged: Boolean = false,
+    /** What the new edition says about a product the catalog does not have. */
+    val specs: Map<String, Any>? = null,
 )
 
 data class ReviewQueueDto(
@@ -55,7 +67,13 @@ class CatalogReviewController(
     private val attributeRepo: ProductAttributeRepository,
     private val documentStore: DocumentStore,
     private val cropRenderer: SourceCropRenderer,
+    private val stagedRepo: StagedProductRepository,
+    private val ingestRepo: CatalogIngestRepository,
+    private val anchors: CatalogAnchorService,
+    private val refresh: CatalogRefreshService,
 ) {
+    private val mapper = ObjectMapper()
+
 
     @GetMapping
     fun queue(
@@ -68,23 +86,28 @@ class CatalogReviewController(
 
         val products = productRepo.findAllById(pending.content.mapNotNull { it.productId }).associateBy { it.id }
 
+        val editions = stagedRepo.findAllById(pending.content.mapNotNull { it.stagedId }).associateBy { it.id }
+
         return ResponseEntity.ok(
             ReviewQueueDto(
                 items = pending.content.map { diff ->
                     val product = diff.productId?.let { products[it] }
+                    val edition = diff.stagedId?.let { editions[it] }
                     ReviewItemDto(
                         id = diff.id,
                         change = diff.change.name,
                         productId = diff.productId,
-                        productName = product?.name,
-                        mpn = product?.mpn,
+                        productName = product?.name ?: edition?.name,
+                        mpn = product?.mpn ?: edition?.mpn,
                         field = diff.field,
                         oldValue = diff.oldValue,
                         newValue = diff.newValue,
                         oldProvenance = diff.oldProvenance,
                         newProvenance = diff.newProvenance,
-                        hasCrop = diff.productId?.let { cropAvailable(it, diff.field) } ?: false,
+                        hasCrop = if (edition != null) edition.pageFrom != null else diff.productId?.let { cropAvailable(it, diff.field) } ?: false,
                         createdAt = diff.createdAt.toString(),
+                        staged = diff.staged,
+                        specs = edition?.takeIf { diff.change == CatalogDiff.Change.NEW }?.let(::specsOf),
                     )
                 },
                 page = pending.number,
@@ -97,7 +120,11 @@ class CatalogReviewController(
 
     @PostMapping("/{diffId}/accept")
     fun accept(@PathVariable diffId: Long, @RequestHeader("Authorization") auth: String): ResponseEntity<Any> =
-        act { reviewService.accept(diffId, reviewerId()) }
+        act {
+            reviewService.accept(diffId, reviewerId()).also { d ->
+                if (d.staged && d.change == CatalogDiff.Change.NEW) refresh.anchor(d.ingestId!!, setOf(d.productId!!))
+            }
+        }
 
     @PostMapping("/{diffId}/reject")
     fun reject(@PathVariable diffId: Long, @RequestHeader("Authorization") auth: String): ResponseEntity<Any> =
@@ -120,6 +147,7 @@ class CatalogReviewController(
         val item = reviewService.pending(0, 1).content.firstOrNull { it.id == diffId }
             ?: reviewService.find(diffId)
             ?: return ResponseEntity.notFound().build()
+        item.stagedId?.let { return editionPage(item.ingestId, it) }
         val productId = item.productId ?: return ResponseEntity.notFound().build()
 
         val attribute = attributeOf(productId, item.field) ?: return ResponseEntity.notFound().build()
@@ -129,6 +157,18 @@ class CatalogReviewController(
         val png = cropRenderer.crop(bytes, attribute.sourceAnchor) ?: return ResponseEntity.notFound().build()
         return ResponseEntity.ok().contentType(MediaType.IMAGE_PNG).body(png)
     }
+
+    /** The page of the new edition that lists the product. Its cells are located only once the values are accepted. */
+    private fun editionPage(ingestId: Long?, stagedId: Long): ResponseEntity<ByteArray> {
+        val edition = stagedRepo.findById(stagedId).orElse(null)
+        val bytes = ingestId?.let { ingestRepo.findById(it).orElse(null) }?.documentId?.let { documentStore.bytesOf(it) }
+        if (edition?.pageFrom == null || edition.pageTo == null || bytes == null) return ResponseEntity.notFound().build()
+        val page = anchors.pageOf(bytes, listOfNotNull(specsOf(edition)["item_no"]?.toString(), edition.mpn), edition.pageFrom..edition.pageTo)
+        val png = cropRenderer.crop(bytes, """{"page":$page}""") ?: return ResponseEntity.notFound().build()
+        return ResponseEntity.ok().contentType(MediaType.IMAGE_PNG).body(png)
+    }
+
+    private fun specsOf(edition: StagedProduct): Map<String, Any> = mapper.readValue(edition.attributes, object : TypeReference<Map<String, Any>>() {})
 
     private fun cropAvailable(productId: Long, field: String?): Boolean {
         val attribute = attributeOf(productId, field) ?: return false
@@ -156,11 +196,11 @@ class CatalogReviewController(
     }
 
     /** The reviewer's id, which `JwtFilter` put in the security context as the user id. */
-    private fun reviewerId(): UUID {
-        val principal = org.springframework.security.core.context.SecurityContextHolder
-            .getContext().authentication?.name
-        // app_user ids are numeric while provenance records a UUID, so the user id is widened deterministically.
-        // Not random: the same reviewer must be the same uuid on every row they verify.
-        return UUID.nameUUIDFromBytes("app_user:${principal ?: "unknown"}".toByteArray())
-    }
+    private fun reviewerId(): UUID = reviewerOf(org.springframework.security.core.context.SecurityContextHolder.getContext().authentication)
 }
+
+/**
+ * app_user ids are numeric while provenance records a UUID, so the user id is widened deterministically. Not random:
+ * the same reviewer must be the same uuid on every row they verify.
+ */
+internal fun reviewerOf(auth: Authentication?): UUID = UUID.nameUUIDFromBytes("app_user:${auth?.name ?: "unknown"}".toByteArray())

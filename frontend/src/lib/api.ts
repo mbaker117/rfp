@@ -1,4 +1,4 @@
-import type { TenderDocuments, DocumentSetup, DocumentRevision, SheetReport, DocumentTemplates, Supplier, RfpReport, AdminUser, AdminProduct, AdminTender, PageResult, IngestRecord, Proposal, ProductSearchResult, CrawlRunSummary, CrawlRunDetail, TenderSummary, ReviewQueue, TenderReview, ReviewLine, LineEdit, Decision, DecisionDetails, DecisionResult, Learned, MatchAlias, MatchQuality, MatchRule, RuleDraft } from './types';
+import type { TenderDocuments, DocumentSetup, DocumentRevision, SheetReport, DocumentTemplates, Supplier, RfpReport, AdminUser, AdminProduct, AdminTender, PageResult, IngestRecord, Proposal, ProductSearchResult, CrawlRunSummary, CrawlRunDetail, TenderSummary, ReviewQueue, RefreshOverview, EditionGroup, TenderReview, ReviewLine, LineEdit, Decision, DecisionDetails, DecisionResult, Learned, MatchAlias, MatchQuality, MatchRule, RuleDraft } from './types';
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
 
@@ -302,6 +302,31 @@ export const api = {
         method: 'DELETE',
         headers: authHeaders(token),
       });
+      if (!res.ok) throw await apiError(res);
+    },
+  },
+
+  /** New editions of catalogs, and how old the live ones are. Admins only. */
+  catalogRefresh: {
+    async overview(token: string): Promise<RefreshOverview> {
+      return json<RefreshOverview>(await fetch(`${BASE}/admin/catalog-refresh`, { headers: authHeaders(token) }));
+    },
+    async accept(id: number, group: EditionGroup, token: string): Promise<{ applied: number; left: number }> {
+      return json(await fetch(`${BASE}/admin/catalog-refresh/${id}/accept?group=${group}`, { method: 'POST', headers: authHeaders(token) }));
+    },
+    async keepMissing(id: number, token: string): Promise<{ applied: number }> {
+      return json(await fetch(`${BASE}/admin/catalog-refresh/${id}/keep-missing`, { method: 'POST', headers: authHeaders(token) }));
+    },
+    async discard(id: number, token: string): Promise<void> {
+      const res = await fetch(`${BASE}/admin/catalog-refresh/${id}/discard`, { method: 'POST', headers: authHeaders(token) });
+      if (!res.ok) throw await apiError(res);
+    },
+    async current(supplierId: number, token: string): Promise<void> {
+      const res = await fetch(`${BASE}/admin/catalog-refresh/suppliers/${supplierId}/current`, { method: 'POST', headers: authHeaders(token) });
+      if (!res.ok) throw await apiError(res);
+    },
+    async every(supplierId: number, days: number, token: string): Promise<void> {
+      const res = await fetch(`${BASE}/admin/catalog-refresh/suppliers/${supplierId}/every`, { method: 'PUT', headers: authHeaders(token), body: JSON.stringify({ days }) });
       if (!res.ok) throw await apiError(res);
     },
   },

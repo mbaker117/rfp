@@ -41,6 +41,11 @@ data class CatalogDiff(
     val resolvedBy: UUID? = null,
     val resolvedAt: Instant? = null,
     val createdAt: Instant = Instant.now(),
+
+    /** True for a difference that waits; false for the record of a write that already happened. */
+    val staged: Boolean = false,
+    /** What the new edition says about the product; null for one it no longer lists. */
+    val stagedId: Long? = null,
 ) {
     enum class Change {
         /** A product this run saw for the first time. */

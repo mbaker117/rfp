@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.rfp.domain.*
 import com.rfp.repository.*
 import com.rfp.service.MatchingEngineService
+import com.rfp.service.catalog.CatalogAge
 import com.rfp.service.matching.Answer
 import com.rfp.service.matching.AttributeResult
 import com.rfp.service.matching.ComplianceVerdict
@@ -26,6 +27,7 @@ open class DossierAssembler(
     private val sheetRepo: ProductDatasheetRepository,
     private val letterRepo: DocumentLetterRepository,
     private val templateRepo: DocumentTemplateRepository,
+    private val age: CatalogAge = CatalogAge(),
 ) {
     private val mapper = ObjectMapper()
 
@@ -83,7 +85,7 @@ open class DossierAssembler(
                         chosen == null && decision?.outcome == "no_bid" -> Outcome.NO_BID
                         else -> Outcome.NOT_FOUND
                     },
-                    product = product?.let { DossierProduct(it.id, it.mpn, it.name, make(it), it.supplier.name, !it.offered) },
+                    product = product?.let { DossierProduct(it.id, it.mpn, it.name, make(it), it.supplier.name, !it.offered, age.oldSince(it.supplier.catalogAsOf)) },
                     verdict = product?.let { lineVerdict(verdict) },
                     results = verdict,
                     reason = result?.reason.takeIf { product == null || suggested },

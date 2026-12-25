@@ -6,9 +6,11 @@ import com.fasterxml.jackson.annotation.JsonPropertyOrder
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.rfp.domain.Product
 import com.rfp.repository.ProductRepository
+import com.rfp.service.catalog.CatalogAge
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Service
 import java.math.BigDecimal
+import java.time.Instant
 import java.util.UUID
 
 /** One requirement and how one product answers it (`attributeResult` in `/contracts/compliance-verdict.schema.json`). */
@@ -76,6 +78,7 @@ open class ComplianceChecker(
     private val index: MatchIndex,
     private val productRepo: ProductRepository,
     private val jdbc: JdbcTemplate,
+    private val age: CatalogAge = CatalogAge(),
 ) {
     private val mapper = ObjectMapper()
 
@@ -89,6 +92,7 @@ open class ComplianceChecker(
         val answers = filter.answers(tenantId, products.map { it.id }, compared).associateBy { it.productId }
         val offered = index.values(products.map { it.id })
         val sources = provenance(products.map { it.id })
+        val checked = lastChecked(products.map { it.id })
         return products.associate { p ->
             val stored = mapper.readTree(p.attributes)
             val identity = numbers.map { identity(MPN, it.stated.toString(), p.mpn) } +
@@ -109,7 +113,7 @@ open class ComplianceChecker(
                 AttributeResult(r.name, r.text, value?.let { r.withUnit(it) }, answer, cause(r, answer, value != null),
                     value?.let { sources[p.id]?.get(r.name) ?: if (p.source == "scrape") "scrape" else "llm_parse" }, r.safety, r.informational)
             }
-            p.id to ComplianceVerdict(lineId, p.id, identity + results, staleness(p))
+            p.id to ComplianceVerdict(lineId, p.id, identity + results, staleness(p, checked[p.id]))
         }
     }
 
@@ -133,11 +137,15 @@ open class ComplianceChecker(
         }
     }
 
-    private fun staleness(p: Product): String? = when {
+    private fun staleness(p: Product, checked: Instant?): String? = when {
         p.lifecycle != "active" -> "This product is ${p.lifecycle}"
         p.isStale -> "This product was missing from the supplier's latest catalog"
-        else -> null
+        else -> age.note(checked)
     }
+
+    /** By query, not through `product.supplier`, which is not loaded everywhere this runs. */
+    private fun lastChecked(ids: List<Long>): Map<Long, Instant?> =
+        jdbc.query("SELECT p.id, s.catalog_as_of FROM product p JOIN supplier s ON s.id = p.supplier_id WHERE p.id = ANY (?)", { rs, _ -> rs.getLong(1) to rs.getTimestamp(2)?.toInstant() }, ids.toTypedArray()).toMap()
 
     private fun provenance(ids: List<Long>): Map<Long, Map<String, String>> {
         val out = mutableMapOf<Long, MutableMap<String, String>>()

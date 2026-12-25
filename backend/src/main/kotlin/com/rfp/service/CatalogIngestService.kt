@@ -18,6 +18,7 @@ import org.springframework.scheduling.annotation.Async
 import org.springframework.stereotype.Service
 import java.math.BigDecimal
 import java.security.MessageDigest
+import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
@@ -45,6 +46,9 @@ open class CatalogIngestService(
     private val anchorService: CatalogAnchorService? = null,
     private val classMatcher: ClassMatcher? = null,
     private val refresh: CatalogRefreshService? = null,
+    /** Ask for a large catalog in one batch: half the price, and the import takes up to a day. */
+    @Value("\${rfp.catalog.batch:false}") private val batch: Boolean = false,
+    @Value("\${rfp.llm.catalog-budget-usd:0}") private val budgetUsd: BigDecimal = BigDecimal.ZERO,
 ) {
     private val finder = ProductFinder(productRepo)
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
@@ -57,14 +61,80 @@ open class CatalogIngestService(
             // A1 before anything is read: an anchor is only worth writing if the bytes it points into are kept.
             val document = documentStore?.register(bytes, filename ?: "catalog.$fileType", Document.Kind.CATALOG, supplierId)?.first
             val registered = if (document == null) ingest else ingestRepo.save(ingest.copy(documentId = document.id))
-            val rawText = docParser.extractText(bytes, fileType)
-            // A value is anchored to a page of a PDF or to a row of a spreadsheet. A Word catalog has neither.
-            runIngest(registered, rawText, "upload", pdf = bytes.takeIf { fileType.equals("pdf", ignoreCase = true) }, sheet = bytes.takeIf { fileType.lowercase() in setOf("xlsx", "xls") })
+            // A second batch for the same pages would be paid for twice.
+            if (batch && document != null) check(!ingestRepo.existsByDocumentIdAndStatus(document.id, WAITING)) { "This file is already being read; the import before this one waits for the answers" }
+            read(registered, bytes, fileType)
         } catch (e: Exception) {
-            // Reload so the step log and product count written during the run are kept.
-            val latest = ingestRepo.findById(ingest.id).orElse(ingest)
-            ingestRepo.save(latest.copy(status = "FAILED", errorMsg = e.message, finishedAt = Instant.now()))
-            supplierRepo.save(supplierRepo.findById(supplierId).orElse(supplier).copy(scrapeStatus = "FAILED"))
+            fail(ingest, e)
+        }
+    }
+
+    private fun read(ingest: CatalogIngest, bytes: ByteArray, fileType: String) =
+        // A value is anchored to a page of a PDF or to a row of a spreadsheet. A Word catalog has neither.
+        runIngest(ingest, docParser.extractText(bytes, fileType), "upload", pdf = bytes.takeIf { fileType.equals("pdf", ignoreCase = true) }, sheet = bytes.takeIf { fileType.lowercase() in setOf("xlsx", "xls") })
+
+    private fun fail(ingest: CatalogIngest, e: Exception) {
+        // Reload so the step log and product count written during the run are kept.
+        val latest = ingestRepo.findById(ingest.id).orElse(ingest)
+        ingestRepo.save(latest.copy(status = "FAILED", errorMsg = e.message, finishedAt = Instant.now()))
+        supplierRepo.findById(ingest.supplier.id).ifPresent { supplierRepo.save(it.copy(scrapeStatus = "FAILED")) }
+    }
+
+    /** A batch is answered within 24 hours or not at all; this is a little later. */
+    open fun overdue(ingest: CatalogIngest): Boolean = ingest.startedAt?.isBefore(Instant.now().minus(Duration.ofHours(26))) ?: true
+
+    /**
+     * Goes on with an import whose batch is answered; the caller has claimed it. The answers become cached chunks and
+     * the import runs again from the start, so whatever the batch did not answer is simply asked directly.
+     */
+    @Async("taskExecutor")
+    open fun resume(ingestId: Long) {
+        val ingest = ingestRepo.findById(ingestId).orElseThrow()
+        try {
+            val answers = try {
+                llmService.withIngest(ingest.id) { llmService.catalogBatchAnswers(ingest.batchId!!) }
+            } catch (e: Exception) {
+                if (!overdue(ingest)) { ingestRepo.save(ingest.copy(status = WAITING)); return }      // asked again in a minute
+                emptyMap()
+            }
+            answers.filterValues { !it.truncated }.forEach { (key, result) -> remember(key, result.products) }
+            val line = "The batch is answered: ${answers.size} chunk(s) can be used"
+            val current = ingestRepo.save(ingest.copy(stepLog = "${ingest.stepLog.orEmpty().trimEnd()}\n$line"))
+            val bytes = documentStore!!.bytesOf(ingest.documentId!!) ?: throw IllegalStateException("The catalog file is missing from the document store")
+            read(current, bytes, ingest.filename!!.substringAfterLast('.'))
+        } catch (e: Exception) {
+            fail(ingest, e)
+        }
+    }
+
+    /**
+     * Sends what no earlier import has read to the provider as one batch and leaves the import waiting. The first
+     * chunks are read directly: their kinds of product go into the batch's instructions, so that a hundred answers
+     * written side by side do not each invent their own names, and a wrong key or model shows at once.
+     */
+    private fun batched(ingest: CatalogIngest, chunks: List<String>, log: (String) -> Unit): String? {
+        val cache = chunkCacheRepo ?: return null
+        if (!batch || ingest.batchId != null || ingest.documentId == null || documentStore == null || !llmService.canBatchCatalogs()) return null
+        val unread = chunks.distinct().filter { cache.findByCacheKey(chunkKey(it)) == null }
+        val workers = parallelism.coerceAtLeast(1)
+        if (unread.size < workers + MIN_BATCH) return null
+        if (budgetUsd.signum() > 0) { log("Not asked as a batch: a batch cannot be stopped at the import's budget"); return null }
+        val pool = Executors.newFixedThreadPool(workers)
+        try {
+            val known = knownClassSchemas()
+            pool.invokeAll(unread.take(workers).map { text -> Callable { llmService.withIngest(ingest.id) { extractCached(text, known) } } }).forEach { future ->
+                val products = try { future.get().products } catch (e: ExecutionException) { if (isFatal(e.cause ?: e)) throw e.cause ?: e else return@forEach }
+                products.map { it.className }.distinct().forEach { name -> resolveOrCreateClass(ingest.supplier.id, name, products.filter { it.className == name }) }
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+        val rest = unread.drop(workers)
+        return try {
+            llmService.submitCatalogBatch(rest.associateBy(::chunkKey), knownClassSchemas()).also { log("${rest.size} chunk(s) were sent as one batch at half the price. The answers usually come within an hour, at most within a day") }
+        } catch (e: Exception) {
+            log("The batch was not accepted, so the chunks are read one by one: ${e.message}")
+            null
         }
     }
 
@@ -99,6 +169,11 @@ open class CatalogIngestService(
 
         log("Document: ${rawText.length} chars in ${chunks.size} chunk(s)" +
             if (capped) "; processing the first ${toProcess.size} only (capped by rfp.catalog.max-chunks, the rest of the document is skipped)" else "")
+
+        batched(current, toProcess.map { it.text }) { log(it) }?.let { id ->
+            ingestRepo.save(current.copy(status = WAITING, batchId = id))
+            return
+        }
 
         // Later editions change nothing by themselves: they are compared, and a person decides (§4.3).
         val edition = mutableListOf<EditionProduct>().takeIf { refresh?.stages(supplier) == true }
@@ -168,7 +243,9 @@ open class CatalogIngestService(
                 CatalogDiff.Change.entries.mapNotNull { c -> staged.counts[c]?.let { "$it ${WORDS.getValue(c)}" } }.joinToString(", ") +
                 ". An administrator has to confirm these; nothing has changed yet")
             if (staged.known > 0) log("${staged.known} difference(s) were turned down before and are not asked again")
-            finish(current, edition.size, complete && staged.current)
+            current = finish(current, edition.size, complete && staged.current)
+            val places = edition.filter { it.existing?.id in staged.unsourced }.associate { it.existing!!.id to it.pages }
+            if (places.isNotEmpty()) anchor(current, pdf, sheet, places.mapNotNull { (id, pages) -> pages?.let { id to it } }.toMap(), places.keys, emptySet(), quiet = true) { log(it) }
             return
         }
 
@@ -199,15 +276,20 @@ open class CatalogIngestService(
         log("Finished: ${seenIds.size} product(s) from ${toProcess.size - failedChunks}/${toProcess.size} chunk(s)", seenIds.size)
         current = finish(current.copy(complete = complete), seenIds.size, complete)
 
-        // Last, with the run already DONE: reading table cells takes minutes per dozen pages, and the catalog is
-        // usable without it. A failure here costs evidence, not products, so it never fails the import.
-        if ((pdf != null || sheet != null) && anchorService != null) {
-            try {
-                if (pdf != null) anchorService.publish(CatalogAnchorService.Source(pdf, ingest.documentId, ingest.id), pagesByProduct, createdIds) { log(it) }
-                else anchorService.publishSheet(CatalogAnchorService.Source(sheet!!, ingest.documentId, ingest.id), pagesByProduct.keys, createdIds) { log(it) }
-            } catch (e: Exception) {
-                log("Source anchors were not written: ${e.message}")
-            }
+        anchor(current, pdf, sheet, pagesByProduct, pagesByProduct.keys, createdIds, quiet = false) { log(it) }
+    }
+
+    /**
+     * Last, with the run already DONE: reading table cells takes minutes per dozen pages, and the catalog is usable
+     * without it. A failure here costs evidence, not products, so it never fails the import.
+     */
+    private fun anchor(ingest: CatalogIngest, pdf: ByteArray?, sheet: ByteArray?, pages: Map<Long, IntRange>, products: Set<Long>, created: Set<Long>, quiet: Boolean, log: (String) -> Unit) {
+        if (anchorService == null) return
+        try {
+            if (pdf != null) anchorService.publish(CatalogAnchorService.Source(pdf, ingest.documentId, ingest.id), pages, created, quiet, log)
+            else if (sheet != null) anchorService.publishSheet(CatalogAnchorService.Source(sheet, ingest.documentId, ingest.id), products, created, quiet, log)
+        } catch (e: Exception) {
+            log("Source anchors were not written: ${e.message}")
         }
     }
 
@@ -231,18 +313,21 @@ open class CatalogIngestService(
     /** Serves the chunk from [chunkCacheRepo] when the same text was already extracted with this prompt and model. */
     private fun extractCached(text: String, knownClasses: List<ClassSchema>): ChunkOutcome {
         val repo = chunkCacheRepo ?: return extractCompletely(text, knownClasses)
-        val key = sha256("$CATALOG_PROMPT_VERSION|$model|$text")
+        val key = chunkKey(text)
         repo.findByCacheKey(key)?.let { cached ->
             return ChunkOutcome(mapper.readValue(cached.products), calls = 0, stillTruncated = false, fromCache = true)
         }
         val outcome = extractCompletely(text, knownClasses)
-        if (!outcome.stillTruncated) {
-            try {
-                repo.save(CatalogChunkCache(cacheKey = key, products = mapper.writeValueAsString(outcome.products),
-                    productCount = outcome.products.size))
-            } catch (_: DataIntegrityViolationException) { /* same chunk cached concurrently */ }
-        }
+        if (!outcome.stillTruncated) remember(key, outcome.products)
         return outcome
+    }
+
+    private fun chunkKey(text: String) = sha256("$CATALOG_PROMPT_VERSION|$model|$text")
+
+    private fun remember(key: String, products: List<ParsedProduct>) {
+        try {
+            chunkCacheRepo?.save(CatalogChunkCache(cacheKey = key, products = mapper.writeValueAsString(products), productCount = products.size))
+        } catch (_: DataIntegrityViolationException) { /* same chunk cached concurrently */ }
     }
 
     private fun sha256(s: String): String =
@@ -377,11 +462,14 @@ open class CatalogIngestService(
         return productClass to null
     }
 
-    private companion object {
-        const val MAX_CONSECUTIVE_FAILURES = 3
-        const val MAX_CALLS_PER_CHUNK = 8
-        val WORDS = mapOf(CatalogDiff.Change.NEW to "new product(s)", CatalogDiff.Change.FIELD_CHANGED to "changed value(s)",
+    companion object {
+        const val WAITING = "WAITING"
+        private const val MAX_CONSECUTIVE_FAILURES = 3
+        private const val MAX_CALLS_PER_CHUNK = 8
+        /** Fewer chunks than this are not worth the wait. */
+        private const val MIN_BATCH = 4
+        private val WORDS = mapOf(CatalogDiff.Change.NEW to "new product(s)", CatalogDiff.Change.FIELD_CHANGED to "changed value(s)",
             CatalogDiff.Change.DISAPPEARED to "product(s) no longer listed", CatalogDiff.Change.CONFLICT_WITH_VERIFIED to "conflict(s) with checked values")
-        val FATAL_LLM_ERROR = Regex("""LLM API error (400|401|403)\b""")
+        private val FATAL_LLM_ERROR = Regex("""LLM API error (400|401|403)\b""")
     }
 }

@@ -468,9 +468,9 @@ export default function SupplierDetailPage() {
                       <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
                         i.status === 'DONE' ? 'bg-emerald-100 text-emerald-700' :
                         i.status === 'FAILED' ? 'bg-red-100 text-red-700' :
-                        i.status === 'RUNNING' ? 'bg-amber-100 text-amber-700' :
+                        i.status === 'RUNNING' || i.status === 'WAITING' ? 'bg-amber-100 text-amber-700' :
                         'bg-slate-100 text-slate-500'
-                      }`}>{i.status}</span>
+                      }`}>{i.status === 'WAITING' ? 'WAITING FOR ANSWERS' : i.status}</span>
                     </td>
                     <td className="px-4 py-3 text-slate-500 text-xs">{i.startedAt ? new Date(i.startedAt).toLocaleString() : '—'}</td>
                     <td className="px-4 py-3 text-slate-500 text-xs">{i.finishedAt ? new Date(i.finishedAt).toLocaleString() : '—'}</td>

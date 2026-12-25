@@ -87,6 +87,38 @@ class LlmClientModelShapeTest {
     }
 
     @Test
+    fun `a batch carries the learned shape, and an answer that failed is null`() {
+        server.enqueue(temperatureRejected()); server.enqueue(reply(textBlock("direct")))
+        server.enqueue(MockResponse().setBody("""{"id":"msgbatch_1","processing_status":"in_progress"}"""))
+        server.enqueue(MockResponse().setBody("""{"id":"msgbatch_1","processing_status":"in_progress"}"""))
+        server.enqueue(MockResponse().setBody("""{"id":"msgbatch_1","processing_status":"ended"}"""))
+        server.enqueue(MockResponse().setBody("""{"custom_id":"b","result":{"type":"errored","error":{"type":"error","error":{"type":"invalid_request_error","message":"no"}}}}
+{"custom_id":"a","result":{"type":"succeeded","message":{"content":[{"type":"text","text":"answer a"}],"stop_reason":"max_tokens","usage":{"input_tokens":3,"output_tokens":4}}}}
+{"custom_id":"c","result":{"type":"expired"}}
+"""))
+        val client = AnthropicLlmClient("key", "", "claude-sonnet-5", baseUrl())
+        client.call("sys", "user")
+
+        val id = client.submitBatch(listOf(BatchRequest("a", "sys", "one"), BatchRequest("b", "sys", "two")))
+        assertThat(listOf(client.batchEnded(id), client.batchEnded(id))).containsExactly(false, true)
+        val answers = client.batchAnswers(id)
+
+        assertThat(answers.keys).containsExactlyInAnyOrder("a", "b", "c")
+        assertThat(answers["a"]).isEqualTo(LlmResponse("answer a", truncated = true, inputTokens = 3, outputTokens = 4))
+        assertThat(listOf(answers["b"], answers["c"])).containsOnlyNulls()
+        repeat(2) { server.takeRequest() }
+        val sent = server.takeRequest()
+        assertThat(sent.path).isEqualTo("/v1/messages/batches")
+        val requests = mapper.readTree(sent.body.readUtf8())["requests"]
+        assertThat(requests.map { it["custom_id"].asText() }).containsExactly("a", "b")
+        assertThat(requests[0]["params"]["thinking"]["type"].asText()).isEqualTo("disabled")
+        assertThat(requests[1]["params"]["messages"][0]["content"].asText()).isEqualTo("two")
+        assertThat(server.takeRequest().let { it.method to it.path }).isEqualTo("GET" to "/v1/messages/batches/msgbatch_1")
+        server.takeRequest()
+        assertThat(server.takeRequest().path).isEqualTo("/v1/messages/batches/msgbatch_1/results")
+    }
+
+    @Test
     fun `cached tokens are not counted twice when the provider includes them in the prompt`() {
         server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":1000,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":800}}}"""))
         assertThat(OpenAiLlmClient("key", "", "gpt-5-mini", baseUrl()).callDetailed("s", "u").let { it.inputTokens to it.cachedTokens }).isEqualTo(200 to 800)

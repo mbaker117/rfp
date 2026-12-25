@@ -2,6 +2,7 @@ package com.rfp.service.llm
 
 import com.rfp.domain.LlmCall
 import com.rfp.repository.LlmCallRepository
+import com.rfp.service.Batching
 import com.rfp.service.LlmClient
 import com.rfp.service.LlmException
 import com.rfp.service.LlmImage
@@ -114,6 +115,13 @@ class ModelRouter(
         throw lastError ?: LlmException("Task $task had no model to run on")
     }
 
+    /** The client for a batch of [task], or null when the model that leads its ladder offers none. */
+    fun batching(task: String, default: LlmClient): Batching? = ladderFor(task, default).first() as? Batching
+
+    /** The rows for a batch's answers. They come at once and hours later, so they have no latency of their own. */
+    fun recordBatch(task: String, client: LlmClient, promptVersion: String?, answers: Collection<LlmResponse?>, ingestId: Long?) =
+        answers.forEach { save(task, client, promptVersion, it, 0, if (it == null) "No answer in the batch" else null, null, ingestId, batch = true) }
+
     /**
      * The models [task] would be answered by, as a string for a cache key. §8.2 makes the idempotency key
      * *content hash + prompt version + model*: once a task can be routed, an answer cached under the content
@@ -196,6 +204,7 @@ class ModelRouter(
         error: String?,
         tenderId: Long?,
         ingestId: Long?,
+        batch: Boolean = false,
     ) {
         val repo = llmCallRepo ?: return
         try {
@@ -212,7 +221,8 @@ class ModelRouter(
                     outputTokens = outTokens,
                     cachedTokens = response?.cachedTokens ?: 0,
                     cacheWriteTokens = response?.cacheWriteTokens ?: 0,
-                    costUsd = pricing?.costUsd(model, inTokens, outTokens, response?.cachedTokens ?: 0, response?.cacheWriteTokens ?: 0),
+                    costUsd = pricing?.costUsd(model, inTokens, outTokens, response?.cachedTokens ?: 0, response?.cacheWriteTokens ?: 0, batch),
+                    batch = batch,
                     latencyMs = ms.toInt(),
                     truncated = response?.truncated ?: false,
                     failed = error != null,

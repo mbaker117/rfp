@@ -20,7 +20,7 @@ class AnthropicLlmClient(
     @Value("\${rfp.llm.model:}") model: String,
     @Value("\${rfp.llm.base-url:https://api.anthropic.com/v1/}") val baseUrl: String = "https://api.anthropic.com/v1/",
     @Value("\${rfp.llm.max-tokens:16000}") val maxTokens: Int = 16000
-) : LlmClient, PromptCaching {
+) : LlmClient, PromptCaching, Batching {
 
     // Non-streaming: nothing arrives until the whole answer is generated, so the read timeout
     // must cover a full max-tokens response.
@@ -61,7 +61,9 @@ class AnthropicLlmClient(
     override fun callWithImage(systemPrompt: String, userMessage: String, image: LlmImage): LlmResponse = ask(systemPrompt, content(userMessage, image))
 
     override fun callCaching(systemPrompt: String, userMessage: String, image: LlmImage?): LlmResponse =
-        ask(listOf(mapOf("type" to "text", "text" to systemPrompt, "cache_control" to mapOf("type" to "ephemeral"))), if (image == null) userMessage else content(userMessage, image))
+        ask(kept(systemPrompt), if (image == null) userMessage else content(userMessage, image))
+
+    private fun kept(systemPrompt: String) = listOf(mapOf("type" to "text", "text" to systemPrompt, "cache_control" to mapOf("type" to "ephemeral")))
 
     private fun content(text: String, image: LlmImage) = listOf(
         mapOf("type" to "image", "source" to mapOf("type" to "base64", "media_type" to image.mediaType, "data" to image.base64())),
@@ -88,16 +90,32 @@ class AnthropicLlmClient(
     }
 
     private fun post(system: Any, content: Any, shape: Shape): LlmResponse {
-        val body = mapper.writeValueAsString(params(system, content, shape))
-        val request = Request.Builder()
-            .url("${effectiveBaseUrl}messages")
-            .post(body.toRequestBody("application/json".toMediaType()))
+        return answer(mapper.readTree(send("messages", params(system, content, shape))))
+    }
+
+    /** Nothing here can learn the model's shape, because a batch is refused request by request: make a direct call first. */
+    override fun submitBatch(requests: List<BatchRequest>): String = mapper.readTree(send("messages/batches", mapOf(
+        "requests" to requests.map { mapOf("custom_id" to it.id, "params" to params(kept(it.systemPrompt), it.userMessage, shape)) },
+    )))["id"].asText()
+
+    override fun batchEnded(batchId: String): Boolean = mapper.readTree(send("messages/batches/$batchId"))["processing_status"]?.asText() == "ended"
+
+    override fun batchAnswers(batchId: String): Map<String, LlmResponse?> =
+        send("messages/batches/$batchId/results").lineSequence().filter { it.isNotBlank() }.map(mapper::readTree).associate { line ->
+            val result = line["result"]
+            if (result["type"].asText() != "succeeded") log.warn("Request {} of batch {} {}: {}", line["custom_id"].asText(), batchId, result["type"].asText(), result["error"])
+            line["custom_id"].asText() to result["message"]?.let { runCatching { answer(it) }.getOrNull() }
+        }
+
+    private fun send(path: String, body: Any? = null): String {
+        val request = Request.Builder().url(effectiveBaseUrl + path)
+            .apply { if (body != null) post(mapper.writeValueAsString(body).toRequestBody("application/json".toMediaType())) }
             .header("x-api-key", apiKey)
             .header("anthropic-version", "2023-06-01")
             .build()
         return client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw llmHttpError(response.code, response.body?.string(), mapper)
-            answer(mapper.readTree(response.body!!.string()))
+            response.body!!.string()
         }
     }
 

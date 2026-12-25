@@ -339,10 +339,20 @@ these documents on real data: they were checked on made-up tenders, in Word, Exc
 
 | # | Deliverable | Spec | Status |
 |---|---|---|---|
-| P6.1 | §4.3 refresh as staging + diff + classification + human resolution, replacing the silent scheduled overwrite | §4.3 | MISSING — `CatalogRefreshJob` is the overwrite the spec corrects |
-| P6.2 | Staleness surfaced on verdicts | §6.5 | MISSING |
-| P6.3 | Batch API, prompt caching, cost tuning | §8 | MISSING |
-| P6.4 | Golden gates green in CI | §9 | MISSING |
+| P6.1 | §4.3 refresh as staging + diff + classification + human resolution, replacing the silent scheduled overwrite | §4.3 | **DONE** — `CatalogRefreshService` (V36), `/admin/catalog-review`. The refresh is an upload: the crawler stays off, so no job fetches editions, and the screen lists the suppliers due for a check |
+| P6.2 | Staleness surfaced on verdicts | §6.5 | **DONE** — `CatalogAge`: verdict, report, quote, matrix and submittal, after 90 days |
+| P6.3 | Batch API, prompt caching, cost tuning | §8 | **DONE (built)** — prompt caching for repeated tasks, batches for catalogs (V38, off by default), real prices and `/admin/costs`. Tuning the routing table needs paid measurements |
+| P6.4 | Golden gates green in CI | §9 | **DONE (locally)** — every step of the workflow's backend job passes in a Linux container on an empty Postgres; GitHub itself has not run it because of the billing lock |
+
+### P6 exit criterion: half met, the rest needs others (2026-12-25)
+
+The exit is *cost per tender within budget; CI gates green* (PRs #55-#58).
+
+- **CI gates:** green on this machine under the same conditions as CI. The repository's owner has to lift the billing
+  lock on GitHub Actions before GitHub can say so.
+- **Cost:** a tender stops at its budget, apart from the calls under way, and every current Claude model has a price. No paid tender has
+  been run, so there is no measured cost. The spec's own estimate is well under the $3 default. `/admin/costs` shows
+  the real figure after the first tenders.
 
 ---
 

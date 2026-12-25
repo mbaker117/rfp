@@ -10,7 +10,7 @@ const PERIODS = [7, 30, 90, 365];
 /** The prompts by name, so that nobody has to know what the code calls them. */
 const TASKS: Record<string, string> = {
   parse_catalog_chunk: 'Reading catalogs', parse_tender_lines: 'Reading tenders', verify_tender_fields: 'Checking doubtful values', transcribe_tender_page: 'Reading scanned pages',
-  rerank_products: 'Ordering products', select_class: 'Choosing the kind of product', draft_cover_letter: 'Writing cover letters', estimate_acceptance: 'Estimating acceptance',
+  rerank_products: 'Ordering products', find_value_synonyms: 'Merging spellings', find_duplicate_attributes: 'Merging property names', define_class: 'Describing a kind of product', define_attributes: 'Describing properties', select_class: 'Choosing the kind of product', draft_cover_letter: 'Writing cover letters', estimate_acceptance: 'Estimating acceptance',
 };
 
 /** Small amounts need more digits: a tender line costs a fraction of a cent. */

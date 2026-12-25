@@ -224,6 +224,26 @@ class CatalogRefreshDbTest(
     }
 
     @Test
+    fun `an edition that says the same becomes the source of values that had none`() {
+        first()
+        val sheet = org.apache.poi.xssf.usermodel.XSSFWorkbook().use { wb ->
+            wb.createSheet("Catalog").apply { listOf(listOf("Part", "kA"), listOf("A1", "25"), listOf("A2", "40")).forEachIndexed { r, cells -> createRow(r).let { row -> cells.forEachIndexed { c, v -> row.createCell(c).setCellValue(v) } } } }
+            java.io.ByteArrayOutputStream().also(wb::write).toByteArray()
+        }
+        val anchors = CatalogAnchorService(mockk(), products, defs, attributes, diffs)
+        val service = CatalogIngestService(suppliers, classes, defs, products, prices, history, ingests, llm, UnitNormalizationService(jdbc), mockk(), refresh = refresh, anchorService = anchors)
+        answer = CatalogBatchResult(listOf(item("A1", specs = arrayOf("breaking_capacity_ka" to 25)), item("A2", specs = arrayOf("breaking_capacity_ka" to 40, "mounting" to "fixed"))), truncated = false)
+        val run = ingests.save(CatalogIngest(supplier = suppliers.findById(supplier.id).get(), kind = "admin_upload", filename = "c.xlsx", status = "RUNNING", startedAt = Instant.now()))
+        service.runIngest(run, "catalog text", "upload", sheet = sheet)
+        em.flush(); em.clear()
+
+        assertThat(attributes.findByProductId(product("A1").id).single().sourceAnchor).contains("B2")
+        assertThat(attributes.findByProductId(product("A2").id)).describedAs("its value is still to be decided").isEmpty()
+        assertThat(waiting(ingests.findById(run.id).get()).map { it.field }).containsExactly("breaking_capacity_ka")
+        assertThat(diffs.findByIngestId(run.id)).describedAs("nothing to review about a source").hasSize(1)
+    }
+
+    @Test
     fun `the counts for the overview keep prices apart`() {
         first()
         val two = import(item("A1", "11", specs = arrayOf("breaking_capacity_ka" to 30)), item("A2", specs = arrayOf("breaking_capacity_ka" to 36, "mounting" to "fixed")))

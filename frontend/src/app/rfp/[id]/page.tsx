@@ -50,12 +50,14 @@ export default function ReportPage() {
 
   useEffect(() => {
     if (!token) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- state is set after the fetch resolves
     fetchProposals();
   }, [token, id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const hasGenerating = proposals.some(p => p.status === 'GENERATING');
     if (generatingProposals && !hasGenerating && proposals.length > 0) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- ends the polling this effect drives
       setGeneratingProposals(false);
       return;
     }
@@ -114,7 +116,7 @@ export default function ReportPage() {
   return (
     <main className="min-h-screen bg-slate-50">
       <nav className="bg-white border-b border-slate-200 px-6 py-3 flex items-center gap-4">
-        <a href="/" className="text-sm text-slate-500 hover:text-indigo-600 transition-colors">← Home</a>
+        <Link href="/" className="text-sm text-slate-500 hover:text-indigo-600 transition-colors">← Home</Link>
         <span className="text-slate-300">|</span>
         <span className="text-sm font-medium text-slate-700">Report #{report.rfpId}</span>
         <StatusBadge status={report.status} />

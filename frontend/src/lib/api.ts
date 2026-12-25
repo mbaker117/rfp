@@ -1,4 +1,4 @@
-import type { TenderDocuments, DocumentSetup, DocumentRevision, SheetReport, DocumentTemplates, Supplier, RfpReport, AdminUser, AdminProduct, AdminTender, PageResult, IngestRecord, SelectedProduct, ProposalAlternative, ProposalLine, Proposal, ProductSearchResult, CrawlRunSummary, CrawlRunDetail, TenderSummary, ReviewQueue, TenderReview, ReviewLine, LineEdit, Decision, DecisionDetails, DecisionResult, Learned, MatchAlias, MatchQuality, MatchRule, RuleDraft } from './types';
+import type { TenderDocuments, DocumentSetup, DocumentRevision, SheetReport, DocumentTemplates, Supplier, RfpReport, AdminUser, AdminProduct, AdminTender, PageResult, IngestRecord, Proposal, ProductSearchResult, CrawlRunSummary, CrawlRunDetail, TenderSummary, ReviewQueue, TenderReview, ReviewLine, LineEdit, Decision, DecisionDetails, DecisionResult, Learned, MatchAlias, MatchQuality, MatchRule, RuleDraft } from './types';
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
 

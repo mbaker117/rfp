@@ -52,6 +52,7 @@ export default function CatalogReviewPage() {
     }
   }, [token, page, filter]);
 
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- state is set after the fetch resolves
   useEffect(() => { void load(); }, [load]);
 
   const current: ReviewItem | undefined = queue?.items[selected];
@@ -64,26 +65,26 @@ export default function CatalogReviewPage() {
    * bytes are fetched with the token and handed to the tag as a blob URL instead, and revoked when the selection
    * moves so a long review session does not accumulate them.
    */
-  const [cropUrl, setCropUrl] = useState<string | null>(null);
+  const [crop, setCrop] = useState<{ id: number; url: string } | null>(null);
+  // Of the item on screen only: the last item's crop must not stand beside this one's values while this one loads.
+  const cropUrl = crop && crop.id === current?.id ? crop.url : null;
   useEffect(() => {
-    if (!token || !current?.hasCrop) {
-      setCropUrl(null);
-      return;
-    }
+    if (!token || !current?.hasCrop) return;
+    const id = current.id;
     let url: string | null = null;
     let cancelled = false;
     void (async () => {
       try {
-        const res = await fetch(`${BASE}/admin/catalog-review/${current.id}/crop`, {
+        const res = await fetch(`${BASE}/admin/catalog-review/${id}/crop`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (!res.ok || cancelled) return;
         url = URL.createObjectURL(await res.blob());
         if (cancelled) { URL.revokeObjectURL(url); return; }
-        setCropUrl(url);
+        setCrop({ id, url });
       } catch {
         // A missing crop is not an error worth interrupting the queue for; the panel says there is none.
-        if (!cancelled) setCropUrl(null);
+        if (!cancelled) setCrop(null);
       }
     })();
     return () => {

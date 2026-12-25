@@ -22,6 +22,7 @@ export function useAuth() {
     if (!stored) {
       router.replace(`/auth?next=${encodeURIComponent(pathname)}`);
     } else {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage exists only in the browser, after the first render
       setToken(stored);
       setRole(decodeRole(stored));
     }

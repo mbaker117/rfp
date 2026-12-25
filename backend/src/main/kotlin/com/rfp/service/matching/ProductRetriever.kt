@@ -27,15 +27,15 @@ open class ProductRetriever(
         jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')", Boolean::class.java) ?: false
     }
 
-    /** [candidates] best first, at most [limit], one per product family. */
-    open fun order(tenantId: UUID, text: String, candidates: List<Candidate>, limit: Int = TOP): List<Candidate> {
+    /** [candidates] best first, at most [limit], one per product family. [first]: products a rule puts ahead, in order. */
+    open fun order(tenantId: UUID, text: String, candidates: List<Candidate>, first: List<Long> = emptyList(), limit: Int = TOP): List<Candidate> {
         if (candidates.size < 2) return candidates
         val byId = candidates.associateBy { it.productId }
         val lexical = lexical(text, tenantId, "p.id = ANY (?)", listOf(byId.keys.toTypedArray()), byId.size)
         // Meaning is compared for the best lexical hits first, then for whatever else there is room for.
         val dense = dense(tenantId, text, (lexical + (byId.keys - lexical.toSet()).sorted()).take(DENSE_POOL))
         val scores = fuse(listOf(lexical, dense))
-        val ordered = byId.keys.sortedWith(compareByDescending<Long> { scores[it] ?: 0.0 }.thenBy { it })
+        val ordered = byId.keys.sortedWith(compareBy<Long> { first.indexOf(it).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE }.thenByDescending { scores[it] ?: 0.0 }.thenBy { it })
         val families = families(ordered)
         return ordered.distinctBy { families[it] ?: it }.take(limit).map(byId::getValue)
     }

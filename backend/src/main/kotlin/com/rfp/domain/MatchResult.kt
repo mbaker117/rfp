@@ -36,7 +36,13 @@ data class MatchResult(
     val rerankFailed: Boolean = false,
     /** COMPLIANT, DEVIATION or UNVERIFIABLE for the line as a whole (§6.5); null when there is no product. */
     val lineVerdict: String? = null,
-    val engineVersion: String? = null
+    val engineVersion: String? = null,
+    /** JSON list of AppliedRule. */
+    @JdbcTypeCode(SqlTypes.JSON)
+    val rulesApplied: String = "[]",
+    /** JSON list of Accessory. */
+    @JdbcTypeCode(SqlTypes.JSON)
+    val accessories: String = "[]"
 ) {
     override fun equals(other: Any?) = other is MatchResult && id == other.id && (id != 0L || this === other)
     override fun hashCode() = id.hashCode()

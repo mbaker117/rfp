@@ -17,6 +17,8 @@ enum class MatchReason {
     NO_COMPLIANT_PRODUCT,
     /** The class is right and the suppliers offer nothing in it. */
     NO_PRODUCT_IN_CLASS,
+    /** A rule somebody wrote rules out every product there is. */
+    RULED_OUT,
     /** Nobody could say what kind of product the line asks for. */
     CLASS_UNCERTAIN,
     /** Shown although it misses requirements; they are listed in `relaxations`. */
@@ -52,6 +54,8 @@ open class MatchingEngineService(
     private val reranker: Reranker,
     private val scoper: ClassScoper,
     private val checker: ComplianceChecker,
+    private val classRepo: ProductClassRepository,
+    private val ruleEngine: RuleEngine,
     private val llmService: LlmService,
 ) {
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
@@ -88,14 +92,22 @@ open class MatchingEngineService(
         return checker.check(line.tenantId, line.id, requirementsOf(line, listOfNotNull(classId)), products.map { it.id })
     }
 
+    /** Which of [productIds] a rule rules out for [line]. A person may still choose one, and should know. */
+    @Transactional(readOnly = true)
+    open fun ruledOut(line: TenderLine, productIds: Collection<Long>): Set<Long> {
+        val rules = ruleEngine.forTender(line.tender).forLine(searchText(line), mapper.readValue(line.attributes), listOfNotNull(line.productClass))
+        return productIds.toSet() - rules.allowed(productIds.distinct().map { Candidate(it, emptyList()) }).map { it.productId }.toSet()
+    }
+
     private fun matchLines(tender: Tender, lines: List<TenderLine>, supplierIds: List<Long>) {
         // Any line without a trusted class may be looked for in the whole catalog, so all of it has to be current.
         index.refresh(tender.tenantId, supplierIds, null)
         // Tagged with the tender, so that its budget covers matching as well as reading (§5.3).
         llmService.withTender(tender.id, tender.budgetUsd) {
-            val outcomes = lines.map { it to outcomeFor(it, Scope(tender.tenantId, supplierIds, emptyList())) }
+            val rules = ruleEngine.forTender(tender)
+            val outcomes = lines.map { it to outcomeFor(it, Scope(tender.tenantId, supplierIds, emptyList()), rules) }
             val orders = reranker.rerank(outcomes.mapNotNull { (line, outcome) -> cards(line, outcome) })
-            outcomes.forEach { (line, outcome) -> save(line, reordered(outcome, orders[line.id])) }
+            outcomes.forEach { (line, outcome) -> save(line, reordered(outcome, orders[line.id]), supplierIds) }
         }
     }
 
@@ -113,7 +125,8 @@ open class MatchingEngineService(
     private fun reordered(outcome: Outcome, order: RerankResult?): Outcome {
         if (order == null) return outcome
         val place = order.order.withIndex().associate { (i, id) -> id to i }
-        val peers = outcome.peers.sortedBy { place[it.productId] ?: Int.MAX_VALUE }
+        // A preference somebody wrote down outranks the model's, among products that comply equally.
+        val peers = outcome.peers.sortedWith(compareBy<Candidate> { outcome.preferred.indexOf(it.productId).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE }.thenBy { place[it.productId] ?: Int.MAX_VALUE })
         val best = peers.first()
         val ids = peers.map { it.productId }.toSet()
         return outcome.copy(
@@ -139,21 +152,30 @@ open class MatchingEngineService(
         val peers: List<Candidate> = emptyList(),
         val explanation: String? = null,
         val rerankFailed: Boolean = false,
+        val rules: LineRules? = null,
+        val preferred: List<Long> = emptyList(),
     )
 
-    private fun outcomeFor(line: TenderLine, everything: Scope): Outcome {
+    private fun outcomeFor(line: TenderLine, everything: Scope, tenderRules: TenderRules): Outcome {
         val attributes: Map<String, Any?> = mapper.readValue(line.attributes)
-        named(line, attributes, everything)?.let { (product, words) -> return namedOutcome(product, words, everything, requirementsOf(line, listOfNotNull(product.productClass?.id))) }
+        named(line, attributes, everything)?.let { (product, words) ->
+            val rules = tenderRules.forLine(searchText(line), attributes, listOfNotNull(product.productClass))
+            // A rule against the very product the line names leaves the line to be matched like any other.
+            if (rules.allowed(listOf(Candidate(product.id, emptyList()))).isNotEmpty())
+                return namedOutcome(product, words, everything, requirementsOf(line, listOfNotNull(product.productClass?.id))).copy(rules = rules)
+        }
         val text = searchText(line)
         val classes = scoper.scope(everything.tenantId, everything.supplierIds.toList(), line, text, attributes.keys)
         val scope = everything.copy(classIds = classes.classIds,
             productIds = if (classes.classIds.isEmpty()) retriever.search(everything.tenantId, everything.supplierIds, text) else null)
-        val outcome = choose(line, scope, requirementsOf(line, classes.classIds))
+        val byId = classRepo.findAllById(classes.classIds).associateBy { it.id }
+        val rules = tenderRules.forLine(text, attributes, classes.classIds.mapNotNull(byId::get))
+        val outcome = choose(line, scope, requirementsOf(line, classes.classIds), rules).copy(rules = rules)
         // Without a class nobody has checked that this is even the right kind of thing, so it is not called matched.
         return if (classes.certain) outcome
         // And with nothing to check either, the nearest text is a suggestion and not an answer.
         else if (outcome.requirements.isEmpty()) Outcome(null, NOT_FOUND, MatchReason.CLASS_UNCERTAIN,
-            (listOfNotNull(outcome.best) + outcome.alternatives).take(MAX_ALTERNATIVES))
+            (listOfNotNull(outcome.best) + outcome.alternatives).take(MAX_ALTERNATIVES), rules = rules)
         else outcome.copy(status = if (outcome.best == null) NOT_FOUND else PARTIAL, reason = MatchReason.CLASS_UNCERTAIN)
     }
 
@@ -163,21 +185,26 @@ open class MatchingEngineService(
         return Requirement.of(mapper.readValue(line.attributes), line.extracted?.let(mapper::readTree), defs)
     }
 
-    private fun choose(line: TenderLine, scope: Scope, stated: List<Requirement>): Outcome {
-        val (informational, requirements) = stated.partition { it.informational }
-        return choose(line, scope, requirements, informational)
-    }
-
-    private fun choose(line: TenderLine, scope: Scope, requirements: List<Requirement>, informational: List<Requirement>): Outcome {
+    private fun choose(line: TenderLine, scope: Scope, stated: List<Requirement>, rules: LineRules): Outcome {
+        val makes = if (stated.any { it.op == Requirement.BRAND }) emptyList() else rules.lockedMakes(line.extracted?.let(mapper::readTree))
+        val locked = makes.singleOrNull()?.let { make -> IndexValue.of(Requirement.BRAND, make)?.let { Requirement(Requirement.BRAND, Requirement.BRAND, it, make, fixed = true) } }
+        val (informational, requirements) = (stated + listOfNotNull(locked)).partition { it.informational }
         val brand = requirements.firstOrNull { it.op == Requirement.BRAND }
-        val pool = filter.pool(scope, requirements)
+        val offered = filter.pool(scope, requirements)
+        val kept = rules.allowed(offered)
+        // Several makes, any of which will do, and nothing else.
+        val pool = if (makes.size > 1) rules.ofMake(kept, makes) else kept
         return when {
-            pool.isEmpty() -> Outcome(null, NOT_FOUND, MatchReason.NO_PRODUCT_IN_CLASS)
+            offered.isEmpty() -> Outcome(null, NOT_FOUND, MatchReason.NO_PRODUCT_IN_CLASS)
+            kept.isEmpty() -> Outcome(null, NOT_FOUND, MatchReason.RULED_OUT)
+            pool.isEmpty() -> Outcome(null, NOT_FOUND, MatchReason.BRAND_NOT_CARRIED, nearest(kept, requirements), requirements + informational)
             // Never a silent substitute: other makes are shown, each marked as not the make that was asked for.
             brand != null && !filter.carries(scope, brand.value.txt) ->
                 Outcome(null, NOT_FOUND, MatchReason.BRAND_NOT_CARRIED, nearest(pool, requirements), requirements + informational)
             else -> {
-                val chosen = retriever.order(scope.tenantId, searchText(line), RelaxationLadder.climb(pool, requirements))
+                val rung = RelaxationLadder.climb(pool, requirements)
+                val preferred = rules.preferred(rung.map { it.productId })
+                val chosen = retriever.order(scope.tenantId, searchText(line), rung, preferred)
                 val best = chosen.firstOrNull() ?: return Outcome(null, NOT_FOUND, MatchReason.NO_COMPLIANT_PRODUCT, nearest(pool, requirements), requirements + informational)
                 val others = (chosen.drop(1) + nearest(pool, requirements).filter { c -> chosen.none { it.productId == c.productId } }).take(MAX_ALTERNATIVES)
                 val reason = when {
@@ -185,7 +212,7 @@ open class MatchingEngineService(
                     requirements.isEmpty() -> MatchReason.NOTHING_TO_CHECK
                     else -> null
                 }
-                Outcome(best, if (reason == null) MATCHED else PARTIAL, reason, others, requirements + informational, peers = chosen)
+                Outcome(best, if (reason == null) MATCHED else PARTIAL, reason, others, requirements + informational, peers = chosen, preferred = preferred)
             }
         }
     }
@@ -223,12 +250,15 @@ open class MatchingEngineService(
 
     // ------------------------------------------------------------------ writing
 
-    private fun save(line: TenderLine, outcome: Outcome) {
+    private fun save(line: TenderLine, outcome: Outcome, supplierIds: List<Long>) {
         val shown = listOfNotNull(outcome.best) + outcome.alternatives
         val products = productRepo.findAllById(shown.map { it.productId }).associateBy { it.id }
         val prices = productPriceRepo.findAllById(outcome.alternatives.map { it.productId }).associateBy { it.productId }
         val verdicts = checker.check(line.tenantId, line.id, outcome.requirements, shown.map { it.productId }, outcome.named)
         val best = outcome.best?.let { verdicts[it.productId] }
+
+        outcome.best?.let { outcome.rules?.chose(it.productId) }
+        val accessories = outcome.best?.let { outcome.rules?.accessories(it.productId, line.tenantId, supplierIds) }.orEmpty()
 
         // Upsert: one result per line, so a repeated match replaces the row instead of adding one.
         matchResultRepo.save(MatchResult(
@@ -245,6 +275,8 @@ open class MatchingEngineService(
             rerankFailed = outcome.rerankFailed,
             lineVerdict = best?.lineVerdict?.name,
             engineVersion = best?.engineVersion,
+            rulesApplied = mapper.writeValueAsString(outcome.rules?.log.orEmpty()),
+            accessories = mapper.writeValueAsString(accessories),
             alternatives = mapper.writeValueAsString(outcome.alternatives.mapNotNull { alt ->
                 val product = products[alt.productId] ?: return@mapNotNull null
                 val price = prices[alt.productId]

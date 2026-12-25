@@ -27,6 +27,8 @@ data class SearchResultDto(
     val lineVerdict: Answer?,
     /** Requirements it fails or does not state. */
     val notConfirmed: List<String>,
+    /** A rule says not to offer this product on this line. */
+    val ruledOut: Boolean,
     val price: BigDecimal?,
     val currency: String,
     val supplierName: String
@@ -85,6 +87,7 @@ class ProposalController(
         val supplierIds = tenderSupplierRepo.findSupplierIdsByTenderId(rfpId)
         val found = productRepo.searchByNameOrMpn(q, PageRequest.of(0, 50)).content.filter { it.supplier.id in supplierIds && it.offered }
         val verdicts = matching.check(line, found.map { it.id })
+        val ruledOut = matching.ruledOut(line, found.map { it.id })
         val results = found.map { p ->
             val price = productPriceRepo.findById(p.id).orElse(null)
             val verdict = verdicts[p.id]
@@ -95,11 +98,12 @@ class ProposalController(
                 score = verdict?.score ?: 0,
                 lineVerdict = verdict?.lineVerdict,
                 notConfirmed = verdict?.results.orEmpty().filter { !it.informational && it.verdict != Answer.COMPLIANT }.map { it.attr },
+                ruledOut = p.id in ruledOut,
                 price = price?.price,
                 currency = price?.currency ?: "JOD",
                 supplierName = p.supplier.name
             )
-        }.sortedByDescending { it.score }.take(10)
+        }.sortedWith(compareBy<SearchResultDto> { it.ruledOut }.thenByDescending { it.score }).take(10)
 
         return ResponseEntity.ok(results)
     }

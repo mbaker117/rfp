@@ -24,6 +24,8 @@ class ReportService(
     private val proposalRepo: ProposalRepository,
     private val proposalLineRepo: ProposalLineRepository
 ) {
+    private val mapper = com.fasterxml.jackson.databind.ObjectMapper()
+
     fun exportXlsx(tenderId: Long, proposalId: Long? = null): ByteArray {
         tenderRepo.findById(tenderId).orElseThrow { NoSuchElementException("Tender $tenderId not found") }
         val proposalProductMap: Map<Long, Product?> = if (proposalId != null) {
@@ -35,7 +37,7 @@ class ReportService(
             val sheet = wb.createSheet("Report")
             val header = sheet.createRow(0)
             listOf("Line", "Description", "Qty", "Matched Product", "MPN",
-                "Match Type", "Score", "Status", "Price", "Currency", "Alternatives Count")
+                "Match Type", "Score", "Status", "Price", "Currency", "Alternatives Count", "Also needed")
                 .forEachIndexed { i, h -> header.createCell(i).setCellValue(h) }
             results.forEachIndexed { idx, r ->
                 val product = if (proposalId != null) proposalProductMap[r.line.id] else r.product
@@ -51,11 +53,17 @@ class ReportService(
                 // Price column intentionally empty — filled by human
                 row.createCell(8)
                 row.createCell(9).setCellValue("JOD")
+                // Worked out for the matched product, so it does not carry over to another one.
+                if (product != null && product.id == r.product?.id) row.createCell(11).setCellValue(accessories(r.accessories))
             }
             val out = ByteArrayOutputStream()
             wb.write(out)
             return out.toByteArray()
         }
+    }
+
+    private fun accessories(json: String): String = mapper.readTree(json).joinToString("; ") {
+        it["mpn"].asText() + if (it["productId"].isNull) " (not offered by the chosen suppliers)" else ""
     }
 
     fun exportPdf(tenderId: Long, proposalId: Long? = null): ByteArray {

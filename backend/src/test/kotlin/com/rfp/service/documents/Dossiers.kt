@@ -28,7 +28,7 @@ object Dossiers {
     val unquoted = DossierLine(14, "1.4", "Crane", "Crane", BigDecimal.ONE, "nos", null, Outcome.NO_BID, null, null, emptyList(), null, decided = true, needsReview = false)
 
     fun dossier(language: String = "en", digits: String = "latin", lines: List<DossierLine> = listOf(good, deviating, missing, unquoted)) = Dossier(
-        1, tenderFile, DossierProject("Hospital extension", "T-77", "Ministry", "Dar", "Acme Trading", "R. Salem", language, digits), lines, "m4-1.0", "tender-v2")
+        1, tenderFile, DossierProject("Hospital extension", "T-77", "Ministry", "Dar", "Acme Trading", "R. Salem", language, digits), lines, "m4-1.0", "tender-v2", submission = false)
 
     fun issue(d: Dossier, revision: Int = 2) = Issue(revision, LocalDate.of(2027, 1, 5), d.blockers().isNotEmpty(), d.hash())
 }

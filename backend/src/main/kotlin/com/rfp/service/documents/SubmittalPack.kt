@@ -69,7 +69,7 @@ object SubmittalPack {
         private val links = mutableListOf<Triple<PDPage, PDRectangle, Int>>()
 
         fun write(): Plan {
-            if (short) intro("report") else contents()
+            if (short) intro("report") else { letter(); contents() }
             schedule()
             cutSheets()
             deviations()
@@ -98,6 +98,21 @@ object SubmittalPack {
         private fun section(key: String) { out.newPage(); sections[key] = out.pageCount; out.heading(w[key]) }
         private fun page(n: Int?) = n?.let { w.number(it) } ?: "-"
 
+        private fun letter() {
+            if (d.letter == null) return
+            out.newPage()
+            sections["letter"] = out.pageCount
+            LetterDocument.parts(d, issue, w).forEach { (kind, text) ->
+                when (kind) {
+                    LetterDocument.Part.SENDER -> { out.paragraph(text, 15f, bold = true, color = PdfPages.NAVY); out.space(14f) }
+                    LetterDocument.Part.SUBJECT -> { out.space(8f); out.paragraph(text, 10.5f, bold = true); out.space(6f) }
+                    LetterDocument.Part.BODY -> { out.paragraph(text, 10.5f); out.space(5f) }
+                    LetterDocument.Part.PLAIN -> out.paragraph(text, 10.5f)
+                }
+            }
+
+        }
+
         private fun intro(title: String) {
             out.newPage()
             out.paragraph(w[title], 20f, bold = true, color = PdfPages.NAVY)
@@ -109,15 +124,15 @@ object SubmittalPack {
         }
 
         private fun contents() {
-            sections["contents"] = 1
             intro("submittal")
+            sections["contents"] = out.pageCount
             out.space(10f)
             out.heading(w["contents"])
             fun entry(title: String, target: Int?, indent: Float = 0f) {
                 val box = out.entry(title, page(target), indent)
                 if (target != null) links += Triple(doc.getPage(doc.numberOfPages - 1), box, target)
             }
-            SECTIONS.forEach { key ->
+            SECTIONS.filter { it != "letter" || d.letter != null }.forEach { key ->
                 if (key == "cut_sheets") {
                     if (withSheets.isNotEmpty()) entry(w[key], plan.sections[key])
                     withSheets.forEach { entry("${it.lineNo}  ${w.outcome(it)}", plan.sheets[it.lineId]?.first, 14f) }
@@ -226,7 +241,7 @@ object SubmittalPack {
         ).map { line to it }
     }
 
-    private val SECTIONS = listOf("schedule", "cut_sheets", "deviation_schedule", "gap_report", "trail")
+    private val SECTIONS = listOf("letter", "schedule", "cut_sheets", "deviation_schedule", "gap_report", "trail")
     private val DARK_RED = Color(0x9C, 0x1C, 0x1C)
     private const val MAX_PASSES = 6
 }

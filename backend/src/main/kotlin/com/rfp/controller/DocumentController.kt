@@ -5,6 +5,7 @@ import com.rfp.service.documents.DatasheetService
 import com.rfp.service.documents.DocumentKind
 import com.rfp.service.documents.DocumentService
 import com.rfp.service.documents.DocumentsDto
+import com.rfp.service.documents.LetterBody
 import com.rfp.service.documents.MissingSourceException
 import com.rfp.service.documents.RevisionDto
 import com.rfp.service.documents.SetupBody
@@ -28,6 +29,20 @@ class DocumentController(private val tenderRepo: TenderRepository, private val d
     fun saveSetup(@PathVariable id: Long, @RequestBody body: SetupBody, auth: Authentication): DocumentsDto {
         val tender = tenderRepo.ownedBy(id, auth)
         documents.saveSetup(tender, body)
+        return documents.overview(tender)
+    }
+
+    @PostMapping("/letter/draft")
+    fun draftLetter(@PathVariable id: Long, auth: Authentication): DocumentsDto {
+        val tender = tenderRepo.ownedBy(id, auth)
+        documents.draftLetter(tender, auth.userId())
+        return documents.overview(tender)
+    }
+
+    @PutMapping("/letter")
+    fun saveLetter(@PathVariable id: Long, @RequestBody body: LetterBody, auth: Authentication): DocumentsDto {
+        val tender = tenderRepo.ownedBy(id, auth)
+        documents.saveLetter(tender, body, auth.userId())
         return documents.overview(tender)
     }
 

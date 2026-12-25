@@ -37,14 +37,20 @@ class DocumentDbTest(
     @Autowired val users: AppUserRepository, @Autowired val tenders: TenderRepository, @Autowired val lines: TenderLineRepository, @Autowired val suppliers: SupplierRepository,
     @Autowired val products: ProductRepository, @Autowired val classes: ProductClassRepository, @Autowired val defs: AttributeDefRepository, @Autowired val attributes: ProductAttributeRepository,
     @Autowired val results: MatchResultRepository, @Autowired val decisions: MatchDecisionRepository, @Autowired val documents: DocumentRepository, @Autowired val setups: DocumentSetupRepository,
-    @Autowired val revisions: DocumentRevisionRepository, @Autowired val files: DocumentRevisionFileRepository, @Autowired val audit: AuditEventRepository, @Autowired val sheets: ProductDatasheetRepository,
+    @Autowired val revisions: DocumentRevisionRepository, @Autowired val files: DocumentRevisionFileRepository, @Autowired val audit: AuditEventRepository, @Autowired val sheets: ProductDatasheetRepository, @Autowired val letters: DocumentLetterRepository,
     @Autowired val em: EntityManager, @Autowired val jdbc: JdbcTemplate,
 ) {
     @TempDir lateinit var dir: Path
     private val json = ObjectMapper()
     private val matching = mockk<MatchingEngineService>()
     private val store by lazy { DocumentStore(documents, dir.toString()) }
-    private val service by lazy { DocumentService(DossierAssembler(lines, results, decisions, products, attributes, defs, documents, matching, sheets), setups, revisions, files, tenders, store, sheets, AuditLog(audit)) }
+    private val service by lazy { DocumentService(DossierAssembler(lines, results, decisions, products, attributes, defs, documents, matching, sheets, letters), setups, revisions, files, tenders, store, sheets, letters, LetterWriter(llm), AuditLog(audit)) }
+    private val llm = mockk<com.rfp.service.LlmService> {
+        every { withTender(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
+        every { draftCoverLetter(any(), any()) } throws com.rfp.service.LlmException("no model")
+    }
+
+    private fun approve() { service.saveLetter(tender, LetterBody("We submit our offer.", approve = true), user.id); em.flush() }
     private val datasheets by lazy { DatasheetService(sheets, store, AuditLog(audit)) }
     private lateinit var tender: Tender
     private lateinit var user: AppUser
@@ -96,6 +102,7 @@ class DocumentDbTest(
         line("4", product("dear"), null, "no_bid")
         every { matching.check(any(), listOf(chosen.id)) } answers { mapOf(chosen.id to ComplianceVerdict(firstArg<TenderLine>().id, chosen.id, listOf(answer(null)))) }
 
+        approve()
         val made = service.prepare(tender, user.id)
 
         assertThat(made.revision to made.draft).isEqualTo(1 to false)
@@ -124,7 +131,7 @@ class DocumentDbTest(
         assertThat(service.overview(tender).upToDate).isFalse()
         assertThat(service.prepare(tender, user.id).revision).isEqualTo(2)
         assertThat(service.file(tender, 1, DocumentKind.QUOTE).bytes).isEqualTo(old.bytes)
-        assertThat(old.name).isEqualTo("quote-tender-${tender.id}-rev-1.xlsx")
+        assertThat(old.name).isEqualTo("quote-tender-${tender.id}-rev-1-DRAFT.xlsx")
         assertThat(service.render(Snapshot.parse(revisions.findById(first.id).get().snapshot))[DocumentKind.QUOTE]).describedAs("and can be made again from its snapshot").isEqualTo(old.bytes)
         assertThat(service.overview(tender).revisions.map { it.revision }).containsExactly(2, 1)
         assertThatThrownBy { service.file(tender, 9, DocumentKind.QUOTE) }.isInstanceOf(NoSuchElementException::class.java)
@@ -138,7 +145,7 @@ class DocumentDbTest(
         products.save(line("3", product("c")).let { results.findByLineId(it.id)!!.product!!.copy(isStale = true) })
         em.flush(); em.clear()
         assertThat(service.overview(tender).blockers).containsExactly(Blocker("requirement_in_review", listOf("2")), Blocker("undecided", listOf("2")),
-            Blocker("product_withdrawn", listOf("3")), Blocker("value_untraced", listOf("1")))
+            Blocker("product_withdrawn", listOf("3")), Blocker("letter_missing"), Blocker("value_untraced", listOf("1")))
         assertThat(service.prepare(tender, user.id).draft).isTrue()
         assertThat(service.file(tender, 1, DocumentKind.MATRIX_DOCX).name).endsWith("-DRAFT.docx")
     }
@@ -148,6 +155,7 @@ class DocumentDbTest(
         val p = product("a")
         attributes.save(attributes.findByProductId(p.id).single().copy(provenance = Provenance.HUMAN, confidence = 1f, sourceAnchor = null, sourceDocumentId = null))
         line("1", p)
+        approve()
         assertThat(service.prepare(tender, user.id).draft).isFalse()
         assertThat(dossier(1).lines.single().results.single().source).isEqualTo(ValueSource("human", null))
     }
@@ -170,7 +178,7 @@ class DocumentDbTest(
         service.prepare(tender, user.id)
         em.flush()
         val ids = service.fileIds(tender.id)
-        assertThat(ids).describedAs("every file, and the tender's own data sheet").hasSize(DocumentKind.entries.size + 1)
+        assertThat(ids).describedAs("every file, and the tender's own data sheet").hasSize(DocumentKind.entries.size)      // no letter, so one less, and the sheet
         ids.forEach(store::removeIfUnused)
         em.flush()
         assertThat(documents.findAllById(ids)).hasSize(ids.size)
@@ -242,5 +250,36 @@ class DocumentDbTest(
         // The made-up catalog is not a PDF. Nothing is saved, rather than a pack with a page missing.
         assertThatThrownBy { service.prepare(tender, user.id) }.isInstanceOf(MissingSourceException::class.java)
         assertThat(revisions.findByTenderIdOrderByRevisionDesc(tender.id)).isEmpty()
+    }
+
+    @Test
+    fun `an approval covers the words and what they were about, and no more`() {
+        line("1", product("a"))
+        fun state() = service.overview(tender).let { o -> o.letter!!.let { Triple(it.source, it.approved, it.current) } to o.blockers.map { it.code } }
+
+        service.draftLetter(tender, user.id)
+        em.flush()
+        assertThat(state()).isEqualTo(Triple("standard", false, true) to listOf("letter_unapproved"))
+        val draft = service.overview(tender).letter!!.body
+        assertThat(draft).contains("Hospital", "The tender has 1 items, of which we offer 1.", "Schneider", "Every offered product meets")
+
+        service.saveLetter(tender, LetterBody(draft, approve = true), user.id)
+        assertThat(state()).describedAs("approving a draft does not make a person its writer").isEqualTo(Triple("standard", true, true) to emptyList<String>())
+        val made = service.prepare(tender, user.id)
+        assertThat(made.draft to made.files.first()).isEqualTo(false to "letter")
+
+        line("2", null, outcome = "not_found")
+        assertThat(state()).isEqualTo(Triple("standard", true, false) to listOf("letter_outdated"))
+        service.saveLetter(tender, LetterBody("$draft\r\nP.S.", approve = false), user.id)
+        assertThat(state()).isEqualTo(Triple("human", false, true) to listOf("letter_unapproved"))
+        assertThatThrownBy { service.saveLetter(tender, LetterBody("  "), user.id) }.isInstanceOf(IllegalArgumentException::class.java)
+        assertThatThrownBy { service.saveLetter(tender, LetterBody("a\u0007b"), user.id) }.isInstanceOf(IllegalArgumentException::class.java)
+    }
+
+    @Test
+    fun `a working paper needs no letter`() {
+        line("1", product("a"))
+        val sheet = org.apache.poi.xssf.usermodel.XSSFWorkbook(service.quote(tender).inputStream()).getSheetAt(0)
+        assertThat(sheet.map { it.getCell(0)?.toString().orEmpty() }).noneMatch { it.contains("DRAFT") || it.contains("letter") }
     }
 }

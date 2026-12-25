@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.rfp.domain.*
 import com.rfp.repository.*
+import com.rfp.service.matching.ComplianceVerdict
 import org.springframework.scheduling.annotation.Async
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -48,7 +49,7 @@ open class ProposalService(
     private val matchResultRepo: MatchResultRepository,
     private val productRepo: ProductRepository,
     private val productPriceRepo: ProductPriceRepository,
-    private val attrDefRepo: AttributeDefRepository,
+    private val matching: MatchingEngineService,
     private val llmService: LlmService
 ) {
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
@@ -200,13 +201,14 @@ open class ProposalService(
         line: TenderLine,
         matchResult: MatchResult?,
         product: Product,
-        alts: List<EnrichedAlt>
+        alts: List<EnrichedAlt>,
+        verdict: ComplianceVerdict? = null
     ): AcceptanceEstimate? {
         return try {
             val lineAttrs: Map<String, Any> = mapper.readValue(line.attributes)
             val productAttrs: Map<String, Any> = mapper.readValue(product.attributes)
             val price = productPriceRepo.findById(product.id).orElse(null)
-            val verdictsStr = buildVerdictsStr(matchResult, alts, product.id)
+            val verdictsStr = verdict?.results?.joinToString(", ") { "${it.attr}: ${it.verdict}" } ?: buildVerdictsStr(matchResult, alts, product.id)
             llmService.estimateAcceptance(
                 lineDescription = line.description ?: line.rawText,
                 lineAttrs = lineAttrs,
@@ -254,26 +256,14 @@ open class ProposalService(
 
         // Re-estimate acceptance for new product
         val line = pl.line
-        val estimate = computeEstimate(line, mr, newProduct, alts)
-
-        // Compute match score for overridden product
-        val attrDefs = attrDefRepo.findByProductClassId(line.productClass?.id ?: 0L)
-        val lineAttrs: Map<String, Any> = try { mapper.readValue(line.attributes) } catch (_: Exception) { emptyMap() }
-        val productAttrs: Map<String, Any> = try { mapper.readValue(newProduct.attributes) } catch (_: Exception) { emptyMap() }
-        val defMap = attrDefs.associateBy { it.name }
-        val compliant = lineAttrs.count { (k, req) ->
-            val def = defMap[k] ?: return@count false
-            val offered = productAttrs[k] ?: return@count false
-            evalCompliant(def, req, offered)
-        }
-        val newMatchScore = if (lineAttrs.isEmpty()) BigDecimal.ZERO
-        else (compliant * 100 / lineAttrs.size).toBigDecimal()
+        val verdict = matching.check(line, listOf(newProductId))[newProductId]
+        val estimate = computeEstimate(line, mr, newProduct, alts, verdict)
 
         // Second save: full update with computed values
         proposalLineRepo.save(pl.copy(
             selectedProduct = newProduct,
             isOverridden = true,
-            matchScore = newMatchScore,
+            matchScore = (verdict?.score ?: 0).toBigDecimal(),
             acceptanceProbability = estimate?.probability?.toBigDecimal(),
             llmReasoning = estimate?.reasoning,
             updatedAt = Instant.now()
@@ -294,34 +284,6 @@ open class ProposalService(
             isComplete = isComplete,
             updatedAt = Instant.now()
         ))
-    }
-
-    private fun evalCompliant(def: AttributeDef, required: Any, offered: Any): Boolean {
-        fun toDouble(v: Any) = when (v) {
-            is Number -> v.toDouble()
-            else -> v.toString().toDoubleOrNull()
-        }
-        return when (def.matchOp) {
-            "eq" -> when (def.datatype) {
-                "numeric" -> {
-                    val r = toDouble(required) ?: return false
-                    val o = toDouble(offered) ?: return false
-                    kotlin.math.abs(r - o) < 1e-9
-                }
-                else -> required.toString().trim().equals(offered.toString().trim(), ignoreCase = true)
-            }
-            "gte" -> {
-                val r = toDouble(required) ?: return false
-                val o = toDouble(offered) ?: return false
-                o >= r
-            }
-            "lte" -> {
-                val r = toDouble(required) ?: return false
-                val o = toDouble(offered) ?: return false
-                o <= r
-            }
-            else -> false
-        }
     }
 
     fun getProposals(tenderId: Long): List<ProposalDto> {

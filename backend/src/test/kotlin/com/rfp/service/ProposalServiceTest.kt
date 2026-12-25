@@ -3,6 +3,9 @@ package com.rfp.service
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.rfp.domain.*
 import com.rfp.repository.*
+import com.rfp.service.matching.Answer
+import com.rfp.service.matching.AttributeResult
+import com.rfp.service.matching.ComplianceVerdict
 import io.mockk.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
@@ -18,7 +21,7 @@ class ProposalServiceTest {
     private val matchResultRepo = mockk<MatchResultRepository>()
     private val productRepo = mockk<ProductRepository>()
     private val productPriceRepo = mockk<ProductPriceRepository>()
-    private val attrDefRepo = mockk<AttributeDefRepository>()
+    private val matching = mockk<MatchingEngineService>()
     private val llmService = mockk<LlmService>()
 
     private val supplier = Supplier(id = 1L, name = "Acme")
@@ -27,7 +30,7 @@ class ProposalServiceTest {
 
     private fun service() = ProposalService(
         proposalRepo, proposalLineRepo, tenderRepo, tenderLineRepo,
-        matchResultRepo, productRepo, productPriceRepo, attrDefRepo, llmService
+        matchResultRepo, productRepo, productPriceRepo, matching, llmService
     )
 
     @Test
@@ -133,7 +136,7 @@ class ProposalServiceTest {
         every { productRepo.findById(7L) } returns java.util.Optional.of(newProduct)
         every { productPriceRepo.findById(7L) } returns java.util.Optional.empty()
         every { tenderLineRepo.findById(1L) } returns java.util.Optional.of(line)
-        every { attrDefRepo.findByProductClassId(any()) } returns emptyList()
+        every { matching.check(line, listOf(7L)) } returns mapOf(7L to ComplianceVerdict(1L, 7L, listOf(AttributeResult("poles", "4", "4", Answer.COMPLIANT), AttributeResult("depth_mm", "<=80", null, Answer.UNVERIFIABLE, "product_missing_attr"))))
         every { proposalLineRepo.save(any()) } answers { firstArg() }
         every { proposalLineRepo.findByProposalId(10L) } returns allLines
         every { proposalRepo.save(any()) } answers { firstArg() }
@@ -145,5 +148,7 @@ class ProposalServiceTest {
         verify { proposalLineRepo.save(match { pl ->
             pl.selectedProduct?.id == 7L && pl.isOverridden && pl.acceptanceProbability == null
         }) }
+        // Scored by the matcher's own verdict.
+        verify { proposalLineRepo.save(match { it.selectedProduct?.id == 7L && it.matchScore == BigDecimal(50) }) }
     }
 }

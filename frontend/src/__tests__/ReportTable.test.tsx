@@ -113,3 +113,12 @@ it('says why there is no product, and what a near miss fails', () => {
   fireEvent.click(screen.getByText('Nothing meets the requirements'));
   expect(screen.getByText('Does not meet or state: breaking_capacity_ka')).toBeInTheDocument();
 });
+
+it('shows the verdict of the product and of each alternative, and why a requirement fails', () => {
+  render(<ReportTable items={[{ ...items[0], lineVerdict: 'UNVERIFIABLE',
+    attributeVerdicts: [{ attr: 'depth_mm', required: '<=80 mm', offered: null, verdict: 'UNVERIFIABLE', cause: 'product_missing_attr' }],
+    alternatives: [{ ...items[0].alternatives[0], lineVerdict: 'DEVIATION' }] }]} />);
+  fireEvent.click(screen.getByText('cannot be confirmed'));
+  expect(screen.getByText('not in the catalog')).toBeInTheDocument();
+  expect(screen.getByText('deviates')).toBeInTheDocument();
+});

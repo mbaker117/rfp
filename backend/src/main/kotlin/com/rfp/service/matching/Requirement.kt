@@ -13,16 +13,31 @@ object SafetyCritical {
 /** One thing the tender asks for, ready to be compared. */
 data class Requirement(
     val name: String,
-    /** `eq`, `gte`, `lte`, `gt`, `lt`, `range_contains`, `superset` or `brand`. */
+    /** `eq`, `gte`, `lte`, `gt`, `lt`, `range_contains`, `superset`, `brand` or [UNDEFINED]. */
     val op: String,
     val value: IndexValue,
     /** As the line states it, for display. */
     val stated: Any?,
     /** Never set aside, however few products that leaves. */
     val fixed: Boolean,
+    /** Failing it can injure someone or get a submittal rejected. */
+    val safety: Boolean = false,
+    /** Shown with its verdict, and decides nothing (`attribute_def.required_for_compliance`). */
+    val informational: Boolean = false,
+    val unit: String? = null,
+    /** The class defines this property. */
+    val known: Boolean = true,
 ) {
+    /** What was asked for, as a client would read it. */
+    val text: String get() = SIGNS[op].orEmpty() + withUnit(plain(stated))
+
+    /** [value] with the unit it is compared in, when it is a bare number. */
+    fun withUnit(value: String): String = if (unit != null && BARE.matches(value)) "$value $unit" else value
+
     companion object {
         const val BRAND = "brand"
+        /** A number whose property the class does not define: nobody has said whether more of it is better or worse. */
+        const val UNDEFINED = "undefined"
 
         /**
          * [attributes] is the matcher's view of the line; [contract] the full Line Contract, which knows whether the
@@ -34,16 +49,27 @@ data class Requirement(
                 val value = IndexValue.of(name, stated) ?: return@mapNotNull null
                 if (name == BRAND) return@mapNotNull Requirement(name, BRAND, value, stated, fixed = true)
                 val def = defs[name]
+                val safety = def?.safetyCritical ?: SafetyCritical.byName(name)
+                val fixed = def?.required == true || safety
                 val op = when {
                     value.numHi != null -> "range_contains"
                     // The tender's own "min." or "max." outranks the usual sense of the property.
                     comparators[name] in STATED && value.num != null -> comparators.getValue(name)
+                    def == null && value.num != null -> UNDEFINED
                     else -> def?.matchOp ?: "eq"
                 }
                 // "At least" means nothing for a word, so such a pair is compared for equality.
-                Requirement(name, if (op in NUMERIC && value.num == null) "eq" else op, value, stated,
-                    fixed = def?.required == true || (def?.safetyCritical ?: SafetyCritical.byName(name)))
+                Requirement(name, if (op in NUMERIC && value.num == null) "eq" else op, value, stated, fixed, safety,
+                    informational = def?.requiredForCompliance == false && !fixed, unit = def?.canonicalUnit, known = def != null)
             }
+        }
+
+        private val SIGNS = mapOf("gte" to ">=", "gt" to ">", "lte" to "<=", "lt" to "<")
+        private val BARE = Regex("""[\d.,/ –-]+""")
+        private fun plain(value: Any?): String = when (value) {
+            is Double -> if (value % 1.0 == 0.0 && Math.abs(value) < 1e15) value.toLong().toString() else java.math.BigDecimal(value.toString()).toPlainString()
+            is java.math.BigDecimal -> value.toPlainString()
+            else -> value.toString().trim()
         }
 
         private val STATED = setOf("gte", "lte", "gt", "lt")

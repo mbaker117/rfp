@@ -19,8 +19,17 @@ export interface AttributeVerdict {
   attr: string;
   required: unknown;
   offered: unknown;
-  verdict: 'COMPLIANT' | 'DEVIATION' | 'UNVERIFIABLE';
+  verdict: Verdict;
+  /** Why it is not compliant, as a code. */
+  cause?: string | null;
+  /** Where the offered value came from. */
+  provenance?: string | null;
+  safety_critical?: boolean;
+  /** Shown, and decides nothing. */
+  informational?: boolean;
 }
+
+export type Verdict = 'COMPLIANT' | 'DEVIATION' | 'UNVERIFIABLE';
 
 export interface Alternative {
   productId: number;
@@ -28,6 +37,7 @@ export interface Alternative {
   mpn: string | null;
   score: number;
   attributeVerdicts: AttributeVerdict[];
+  lineVerdict?: Verdict | null;
   /** Requirements this product does not meet. */
   relaxations?: string[];
 }
@@ -41,6 +51,8 @@ export interface MatchResultItem {
   relaxations?: string[];
   /** Why this product was put first, in the model's words. */
   explanation?: string | null;
+  /** The verdict on the product as a whole; null when there is none. */
+  lineVerdict?: Verdict | null;
   description: string;
   qty: number | null;
   matchType: 'exact' | 'spec' | null;
@@ -207,6 +219,9 @@ export interface ProductSearchResult {
   name: string;
   mpn: string | null;
   score: number;
+  lineVerdict?: Verdict | null;
+  /** Requirements it fails or does not state. */
+  notConfirmed?: string[];
   price: number | null;
   currency: string;
   supplierName: string;

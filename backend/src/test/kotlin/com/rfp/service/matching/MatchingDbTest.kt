@@ -10,6 +10,8 @@ import com.rfp.service.LlmService
 import com.rfp.service.MatchingEngineService
 import com.rfp.service.catalog.ClassMatcher
 import com.rfp.service.embedding.EmbeddingClient
+import com.networknt.schema.JsonSchemaFactory
+import com.networknt.schema.SpecVersion
 import io.mockk.every
 import io.mockk.mockk
 import jakarta.persistence.EntityManager
@@ -37,7 +39,7 @@ class MatchingDbTest(
     private lateinit var mccb: ProductClass
     private lateinit var tender: Tender
     private val index by lazy { MatchIndex(jdbc) }
-    private val engine by lazy { MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, index, HardFilter(jdbc), retriever, Reranker(llm), ClassScoper(classes, ClassMatcher(embeddings, centroids, aliases, classes, products, llm), retriever, llm), llm) }
+    private val engine by lazy { MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, index, HardFilter(jdbc), retriever, Reranker(llm), ClassScoper(classes, ClassMatcher(embeddings, centroids, aliases, classes, products, llm), retriever, llm), ComplianceChecker(HardFilter(jdbc), index, products, jdbc), llm) }
     private val retriever by lazy { ProductRetriever(jdbc, embeddings) }
 
     /** The class a model picks from the names it is offered; none by default. */
@@ -138,6 +140,92 @@ class MatchingDbTest(
         val contract = """{"attributes":[{"name":"poles","comparator":"gte"}]}"""
         assertThat(match("poles" to 3, contract = contract).product?.id).isEqualTo(four.id)
         assertThat(match("poles" to 3).product).isNull()
+    }
+
+    // ---------------------------------------------------------------- the verdict (M4)
+
+    private fun MatchResult.results() = json.readTree(attributeVerdicts).associateBy { it["attr"].asText() }
+
+    @Test
+    fun `a verdict says what was asked, what is offered, why, and how sure the source is`() {
+        defs.findByProductClassId(mccb.id).forEach { if (it.name == "breaking_capacity_ka") defs.save(it.copy(canonicalUnit = "kA")) }
+        val p = product("p", "poles" to 4, "breaking_capacity_ka" to 36, "depth_mm" to 200, "rated_current_a" to "adjustable")
+        val poles = defs.findByProductClassId(mccb.id).single { it.name == "poles" }
+        attributes.save(ProductAttribute(productId = p.id, attrDefId = poles.id, valueNum = BigDecimal(4), valueCanonical = BigDecimal(4), provenance = Provenance.HUMAN))
+
+        val line = lines.save(TenderLine(tender = tender, rawText = "x", description = "b", productClass = mccb,
+            attributes = """{"poles":4,"breaking_capacity_ka":25.0,"depth_mm":100,"mounting":"din rail","colour":"grey","rated_current_a":63}"""))
+        em.flush()
+        val verdict = engine.check(line, listOf(p.id)).getValue(p.id)
+        val by = verdict.results.associateBy { it.attr }
+
+        assertThat(by.getValue("breaking_capacity_ka").let { listOf(it.required, it.offered, it.verdict.name, it.cause) }).containsExactly(">=25 kA", "36 kA", "COMPLIANT", null)
+        assertThat(by.getValue("breaking_capacity_ka").safetyCritical).isTrue()
+        assertThat(by.getValue("depth_mm").let { listOf(it.required, it.offered, it.verdict.name, it.cause) }).containsExactly("<=100", "200", "DEVIATION", "above_limit")
+        assertThat(by.getValue("mounting").let { listOf(it.offered, it.verdict.name, it.cause) }).containsExactly(null, "UNVERIFIABLE", "product_missing_attr")
+        assertThat(by.getValue("colour").cause).isEqualTo("no_attribute_def")
+        assertThat(by.getValue("rated_current_a").let { it.offered to it.cause }).isEqualTo("adjustable" to "value_not_comparable")
+        assertThat(by.getValue("poles").provenance to by.getValue("depth_mm").provenance).isEqualTo("human" to "llm_parse")
+        assertThat(verdict.lineVerdict to verdict.score).isEqualTo(Answer.DEVIATION to 33)
+
+        val schema = JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012).getSchema(java.nio.file.Files.readString(java.nio.file.Path.of("../contracts/compliance-verdict.schema.json")))
+        assertThat(schema.validate(json.valueToTree<JsonNode>(verdict))).isEmpty()
+    }
+
+    @Test
+    fun `a number nobody has defined is equal or unknown, never wrong`() {
+        val p = product("p", "poles" to 4, "torque_nm" to 36)
+        fun verdict(want: Int) = lines.save(TenderLine(tender = tender, rawText = "x", productClass = mccb, attributes = """{"torque_nm":$want}""")).let { em.flush(); engine.check(it, listOf(p.id)).getValue(p.id).results.single() }
+        assertThat(verdict(36).verdict).isEqualTo(Answer.COMPLIANT)
+        assertThat(verdict(14).let { Triple(it.verdict, it.offered, it.cause) }).isEqualTo(Triple(Answer.UNVERIFIABLE, "36", "no_attribute_def"))
+    }
+
+    @Test
+    fun `one known shortfall outweighs any number of unknowns, and nothing to confirm is not compliance`() {
+        fun r(a: Answer, informational: Boolean = false) = AttributeResult("a", "1", "1", a, informational = informational)
+        assertThat(ComplianceVerdict.aggregate(listOf(r(Answer.COMPLIANT), r(Answer.UNVERIFIABLE), r(Answer.DEVIATION)))).isEqualTo(Answer.DEVIATION)
+        assertThat(ComplianceVerdict.aggregate(listOf(r(Answer.COMPLIANT), r(Answer.UNVERIFIABLE)))).isEqualTo(Answer.UNVERIFIABLE)
+        assertThat(ComplianceVerdict.aggregate(listOf(r(Answer.COMPLIANT), r(Answer.DEVIATION, informational = true)))).isEqualTo(Answer.COMPLIANT)
+        assertThat(ComplianceVerdict.aggregate(emptyList())).isEqualTo(Answer.UNVERIFIABLE)
+        assertThat(ComplianceVerdict.aggregate(listOf(r(Answer.COMPLIANT, informational = true)))).isEqualTo(Answer.UNVERIFIABLE)
+    }
+
+    @Test
+    fun `a property that is only informational is shown and costs a product nothing`() {
+        defs.findByProductClassId(mccb.id).forEach { if (it.name == "mounting") defs.save(it.copy(requiredForCompliance = false)) }
+        product("p", "poles" to 4, "mounting" to "plug-in")
+        val result = match("poles" to 4, "mounting" to "din rail")
+        assertThat(result.let { listOf(it.status, it.score, it.lineVerdict) }).containsExactly("matched", 100, "COMPLIANT")
+        assertThat(result.results().getValue("mounting").let { it["verdict"].asText() to it["informational"].asBoolean() }).isEqualTo("DEVIATION" to true)
+    }
+
+    @Test
+    fun `only a compliant product is called matched, and each alternative carries its own verdict`() {
+        product("right", "poles" to 4)
+        product("wrong", "poles" to 3, "rated_current_a" to 63)
+        val result = match("poles" to 4, "rated_current_a" to 63)
+        assertThat(result.let { it.status to it.lineVerdict }).isEqualTo("partial" to "UNVERIFIABLE")
+        assertThat(result.engineVersion).isEqualTo(ComplianceVerdict.ENGINE)
+        assertThat(result.others().single()["lineVerdict"].asText()).isEqualTo("DEVIATION")
+        assertThat(match("breaking_capacity_ka" to 400).lineVerdict).describedAs("no product, no verdict").isNull()
+    }
+
+    @Test
+    fun `a named product is not called matched on requirements nobody can confirm`() {
+        product("Fluke 179", "FL-179", { it }, "poles" to 4)
+        val result = match("mpn" to "FL-179", "poles" to 4, "breaking_capacity_ka" to 25)
+        assertThat(result.let { listOf(it.status, it.reason, it.lineVerdict, it.score) }).containsExactly("partial", "named_product_unconfirmed", "UNVERIFIABLE", 66)
+        assertThat(result.results().getValue("mpn")["verdict"].asText()).isEqualTo("COMPLIANT")
+    }
+
+    @Test
+    fun `a chosen product no longer on offer is judged, with a note`() {
+        val old = product("old", null, { it.copy(lifecycle = "obsolete") }, "poles" to 4)
+        val line = lines.save(TenderLine(tender = tender, rawText = "x", productClass = mccb, attributes = """{"poles":4}"""))
+        em.flush()
+        val verdict = engine.check(line, listOf(old.id, 987_654_321L))
+        assertThat(verdict.keys).containsExactly(old.id)
+        assertThat(verdict.getValue(old.id).let { it.lineVerdict to it.stalenessNote }).isEqualTo(Answer.COMPLIANT to "This product is obsolete")
     }
 
     // ------------------------------------------------------------------ the ladder

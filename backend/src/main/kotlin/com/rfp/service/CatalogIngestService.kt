@@ -53,8 +53,8 @@ open class CatalogIngestService(
             val document = documentStore?.register(bytes, filename ?: "catalog.$fileType", Document.Kind.CATALOG, supplierId)?.first
             val registered = if (document == null) ingest else ingestRepo.save(ingest.copy(documentId = document.id))
             val rawText = docParser.extractText(bytes, fileType)
-            // Pages and boxes are PDF notions; a spreadsheet or Word catalog has neither.
-            runIngest(registered, rawText, "upload", pdf = bytes.takeIf { fileType.equals("pdf", ignoreCase = true) })
+            // A value is anchored to a page of a PDF or to a row of a spreadsheet. A Word catalog has neither.
+            runIngest(registered, rawText, "upload", pdf = bytes.takeIf { fileType.equals("pdf", ignoreCase = true) }, sheet = bytes.takeIf { fileType.lowercase() in setOf("xlsx", "xls") })
         } catch (e: Exception) {
             // Reload so the step log and product count written during the run are kept.
             val latest = ingestRepo.findById(ingest.id).orElse(ingest)
@@ -74,10 +74,10 @@ open class CatalogIngestService(
      * budget applies. The chunk workers run on their own threads, so each one is tagged again inside its task.
      */
     // Internal — package-private for tests
-    fun runIngest(ingest: CatalogIngest, rawText: String, source: String, pdf: ByteArray? = null) =
-        llmService.withIngest(ingest.id) { doIngest(ingest, rawText, source, pdf) }
+    fun runIngest(ingest: CatalogIngest, rawText: String, source: String, pdf: ByteArray? = null, sheet: ByteArray? = null) =
+        llmService.withIngest(ingest.id) { doIngest(ingest, rawText, source, pdf, sheet) }
 
-    private fun doIngest(ingest: CatalogIngest, rawText: String, source: String, pdf: ByteArray?) {
+    private fun doIngest(ingest: CatalogIngest, rawText: String, source: String, pdf: ByteArray?, sheet: ByteArray?) {
         val supplier = ingest.supplier
         val chunks = CatalogChunker.chunkWithPages(rawText, chunkChars)
         if (chunks.isEmpty()) throw IllegalStateException("No text could be extracted from the document (is it a scanned PDF?)")
@@ -178,9 +178,10 @@ open class CatalogIngestService(
 
         // Last, with the run already DONE: reading table cells takes minutes per dozen pages, and the catalog is
         // usable without it. A failure here costs evidence, not products, so it never fails the import.
-        if (pdf != null && anchorService != null) {
+        if ((pdf != null || sheet != null) && anchorService != null) {
             try {
-                anchorService.publish(CatalogAnchorService.Source(pdf, ingest.documentId, ingest.id), pagesByProduct, createdIds) { log(it) }
+                if (pdf != null) anchorService.publish(CatalogAnchorService.Source(pdf, ingest.documentId, ingest.id), pagesByProduct, createdIds) { log(it) }
+                else anchorService.publishSheet(CatalogAnchorService.Source(sheet!!, ingest.documentId, ingest.id), pagesByProduct.keys, createdIds) { log(it) }
             } catch (e: Exception) {
                 log("Source anchors were not written: ${e.message}")
             }

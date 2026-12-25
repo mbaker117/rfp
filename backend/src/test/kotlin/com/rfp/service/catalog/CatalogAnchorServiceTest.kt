@@ -145,4 +145,47 @@ class CatalogAnchorServiceTest {
         assertThat(saved.first { it.sourceAnchor!!.contains("bbox") }.sourceAnchor).contains("\"page\":2")
         assertThat(log).anyMatch { "could not structure the tables on 1 page(s)" in it }
     }
+
+    private fun sheet(vararg rows: List<Any?>, name: String = "Motors", more: (org.apache.poi.xssf.usermodel.XSSFWorkbook) -> Unit = {}): ByteArray = org.apache.poi.xssf.usermodel.XSSFWorkbook().use { wb ->
+        val s = wb.createSheet(name)
+        rows.forEachIndexed { r, cells -> s.createRow(r).apply { cells.forEachIndexed { c, v -> when (v) { is Number -> createCell(c).setCellValue(v.toDouble()); null -> Unit; else -> createCell(c).setCellValue(v.toString()) } } } }
+        more(wb)
+        ByteArrayOutputStream().also(wb::write).toByteArray()
+    }
+
+    private fun publishSheet(bytes: ByteArray) = service().publishSheet(CatalogAnchorService.Source(bytes, 9, 7), setOf(1L, 2L), setOf(1L, 2L)) { log += it }
+    private fun anchor(productId: Long, def: AttributeDef) = saved.single { it.productId == productId && it.attrDefId == def.id }.sourceAnchor
+
+    @Test
+    fun `a value from a spreadsheet is anchored to its cell`() {
+        val summary = publishSheet(sheet(listOf("Item", "RPM", "Frame"), listOf("5K100", 1725, "56C"), listOf("5K200", "1,140", "56C")))
+        assertThat(anchor(1, rpm)).isEqualTo("""{"sheet":"Motors","row":2,"cell":"B2"}""")
+        assertThat(anchor(2, frame)).isEqualTo("""{"sheet":"Motors","row":3,"cell":"C3"}""")
+        assertThat(saved.single { it.productId == 2L && it.attrDefId == rpm.id }.sourceSpan).isEqualTo("1,140")
+        assertThat(saved).allSatisfy { assertThat(it.sourceDocumentId).isEqualTo(9); assertThat(it.provenance).isEqualTo(Provenance.LLM_PARSE) }
+        assertThat(summary).isEqualTo(CatalogAnchorService.Summary(2, 4, 4))
+    }
+
+    @Test
+    fun `a value that is converted or stands twice keeps its row, and is less certain`() {
+        publishSheet(sheet(listOf("5K100", "28.75 rps", "56C", "56C"), listOf("5K200", 1140, "56C")))
+        assertThat(anchor(1, rpm)).isEqualTo("""{"sheet":"Motors","row":1}""")
+        assertThat(anchor(1, frame)).isEqualTo("""{"sheet":"Motors","row":1}""")
+        assertThat(saved.first { it.productId == 1L }.confidence).isLessThan(saved.first { it.productId == 2L }.confidence)
+    }
+
+    @Test
+    fun `a product no row names gets no source, and the log says so`() {
+        val summary = publishSheet(sheet(listOf("see 5K100 below", 1725), listOf("5K200", 1140, "56C")))
+        assertThat(saved.map { it.productId }.distinct()).containsExactly(2L)
+        assertThat(summary.products).isEqualTo(1)
+        assertThat(log).anyMatch { it.startsWith("1 product(s) are in no row") }
+    }
+
+    @Test
+    fun `of several rows with the number, the one with the values is the source`() {
+        publishSheet(sheet(listOf("Index", "5K100", "5K200"), listOf("5K100", 1725, "56C"), listOf("5K200", 1140, "56C")) { wb -> wb.createSheet("Spares").createRow(0).createCell(0).setCellValue("5K200") })
+        assertThat(anchor(1, rpm)).contains("\"row\":2")
+        assertThat(anchor(2, rpm)).contains("Motors").contains("\"row\":3")
+    }
 }

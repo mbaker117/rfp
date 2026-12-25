@@ -100,7 +100,8 @@ harness/      evaluation harness: fixture loader + document generator, §9 metri
   MatchingEngineService.kt   deterministic attribute scoring (@Async) — no LLM
   ProposalService.kt         3 proposal variants + LLM acceptance estimate (@Async)
   UnitNormalizationService.kt attribute values → canonical units (unit_conversion table)
-  ReportService.kt           PDF (PDFBox) + XLSX (POI) export
+  ReportService.kt           quick exports of a tender or a proposal, made by documents/
+  documents/                 quote, compliance matrix, submittal pack, cover letter, templates, revisions
   ScrapeService.kt           legacy Playwright scrape; delegates to CrawlCoordinator when adaptive
   crawl/                     adaptive resumable crawler (see below)
 domain/       Supplier, Product, ProductClass, AttributeDef, ProductPrice(+History),
@@ -171,6 +172,22 @@ Crawling supplier websites to discover products is a non-goal of the build spec 
 Re-running match is an upsert keyed on `match_result.line_id` (unique), and `matchAsync` returns early when status is already `matching`/`done` — that guard is why re-runs first set `pending_match`.
 
 `MatchingDbTest` and `MatchingHarnessTest` run against a real Postgres because the SQL decides. The harness judges compliance with its own few lines of Kotlin; keep it independent of `HardFilter`.
+
+### Documents (`service/documents/`, spec §7)
+
+**Everything is made from one snapshot.** `DossierAssembler` gathers what each line offers (a person's decision, else the suggestion), its verdict and where each value was read; `Dossier` is that snapshot and the only input of every renderer. It holds no price, and nothing may add one: the quote's yellow column is for a person.
+
+- **Revisions (V32):** `DocumentService.prepare` stores the snapshot's JSON, its hash and the files. The same content makes no new revision; an old one is never changed. Files are rendered from the *stored* snapshot and must come out the same bytes every time (`OfficeFiles.stable`, `documentId` for PDFs), so nothing in a renderer may read the clock. Raise `DOCUMENTS_VERSION` when the same snapshot would give other files.
+- **Draft or final:** `Dossier.blockers()` decides, nothing else. While a requirement is in review, a line undecided, a product withdrawn, a value without a source on file (rule 4), the details missing or the letter not approved, every page says DRAFT. A line without a product or a data sheet blocks nothing; it is in the gap report.
+- **Sources:** a value needs a document and an anchor, unless a person or a part-number rule stated it. PDF imports anchor to pages or cells, spreadsheets to rows or cells (`SheetRows`), Word catalogs to nothing.
+- **`SubmittalPack`** lays the PDF out until its page numbers settle. `PdfPages` draws text; Arabic goes through ICU (`PdfFonts`), because a PDF neither joins letters nor orders them. In Word, `segments` splits runs by direction; a sign such as ≥ must stay with its number, or it is mirrored and reads the other way round.
+- **Data sheets (V33):** `product_datasheet` for one tender, or for all when an admin says so. A file that is gone stops the pack (`MissingSourceException`); a missing sheet is a gap. Catalog pages stand in only when asked for, because they may show prices.
+- **Cover letter (V34):** `LetterWriter` gives a model counts and names only (task `draft_cover_letter`). Code refuses a number that is not among them, a false claim of full compliance, placeholders and the wrong language; after two attempts a plain letter made here stands in. An approval covers the words *and* the facts (`facts_hash`).
+- **Templates (V35):** `TemplateContract` is the fixed list of placeholders per document; `Templates` refuses a file that breaks it and fails when a value is missing. `{{draft}}` is required everywhere. The pack has no template.
+- Remarks are phrased by code (`Wording`, English and Arabic), not by a model as §7 allows. Property labels are English in Arabic documents: `attribute_def` has one label.
+- The working exports (`/rfp/{id}/report/export`) use the same renderers, make no revision and need no letter.
+
+`.gitignore` ignores `documents/` (stored files) with exceptions for the two source folders of that name.
 
 ### LLM integration
 
@@ -293,11 +310,11 @@ Stateless JWT (jjwt), BCrypt hashes, `app_user` table. `JwtUtil.generateToken(us
 
 ### Database
 
-Flyway owns the schema (`ddl-auto: validate`) — every column change needs a new `V{N}__description.sql`. V1/V2 created the original `company`/`instrument` tables; **V3 (`specta_schema`) introduced the current model** and V8–V10 added the crawl tables and product identity key, V11 the catalog chunk cache, V12 an index for item-number matching, V13 spec-name aliases, V14 the `llm_call` telemetry table, V15 `tender.budget_usd`, V16 tenancy, V17 `product_attribute`, V18 `catalog_diff`, V19 `document`, V20 `class_embedding` + `class_alias`, V21 the alias's supplier, V22 the Line Contract columns on `tender_line` and `tender`, V23 the tender window cache, V24 who reviewed a tender line, V25 the match index and match reasons, V26 text search and product vectors, V27 the match explanation, V28 the line verdict, V29 match rules, accessories and the audit trail, V30 decisions, corrections and synonyms, and V31 confidence and routes. JSON attribute bags (`product.attributes`, `tender_line.attributes`) are `jsonb` columns mapped as `String` with `@JdbcTypeCode(SqlTypes.JSON)`.
+Flyway owns the schema (`ddl-auto: validate`) — every column change needs a new `V{N}__description.sql`. V1/V2 created the original `company`/`instrument` tables; **V3 (`specta_schema`) introduced the current model** and V8–V10 added the crawl tables and product identity key, V11 the catalog chunk cache, V12 an index for item-number matching, V13 spec-name aliases, V14 the `llm_call` telemetry table, V15 `tender.budget_usd`, V16 tenancy, V17 `product_attribute`, V18 `catalog_diff`, V19 `document`, V20 `class_embedding` + `class_alias`, V21 the alias's supplier, V22 the Line Contract columns on `tender_line` and `tender`, V23 the tender window cache, V24 who reviewed a tender line, V25 the match index and match reasons, V26 text search and product vectors, V27 the match explanation, V28 the line verdict, V29 match rules, accessories and the audit trail, V30 decisions, corrections and synonyms, V31 confidence and routes, V32 document setup and revisions, V33 data sheets, V34 the cover letter, and V35 document templates. JSON attribute bags (`product.attributes`, `tender_line.attributes`) are `jsonb` columns mapped as `String` with `@JdbcTypeCode(SqlTypes.JSON)`.
 
 ### Frontend
 
-`src/app/` App Router: `/` (upload flow), `/auth`, `/my-rfps`, `/rfp/[id]`, `/rfp/[id]/review`, `/rfp/[id]/products` (choose the product per line), `/admin/*` (`/admin/matching`: synonyms, rules, quality). Imports use the `@/*` alias rooted at the frontend directory, so paths look like `@/src/lib/api`. All backend calls go through the single typed client in `src/lib/api.ts` (`api.auth`, `api.proposals`, `api.myRfps`, `api.tenderReview`, `api.matches`, `api.matching`, `api.admin`, `api.crawl`) — add new endpoints there rather than calling `fetch` from components. `useAuth()` reads the JWT from `localStorage['token']`, decodes the `role` claim client-side, and redirects to `/auth?next=<path>` when absent.
+`src/app/` App Router: `/` (upload flow), `/auth`, `/my-rfps`, `/rfp/[id]`, `/rfp/[id]/review`, `/rfp/[id]/products` (choose the product per line), `/rfp/[id]/documents` (letter, data sheets, revisions), `/admin/*` (`/admin/matching`: synonyms, rules, quality; `/admin/document-templates`). Imports use the `@/*` alias rooted at the frontend directory, so paths look like `@/src/lib/api`. All backend calls go through the single typed client in `src/lib/api.ts` (`api.auth`, `api.proposals`, `api.myRfps`, `api.tenderReview`, `api.matches`, `api.matching`, `api.documents`, `api.templates`, `api.admin`, `api.crawl`) — add new endpoints there rather than calling `fetch` from components. `useAuth()` reads the JWT from `localStorage['token']`, decodes the `role` claim client-side, and redirects to `/auth?next=<path>` when absent.
 
 ---
 
@@ -306,7 +323,7 @@ Flyway owns the schema (`ddl-auto: validate`) — every column change needs a ne
 - **Next.js version** — this Next.js has breaking changes vs. what you likely know. Read `node_modules/next/dist/docs/` before writing Next.js-specific code (`frontend/AGENTS.md` says the same).
 - **Tailwind v4** — `globals.css` uses `@import "tailwindcss"`; the old `@tailwind` directives produce no output.
 - **`@Async` self-call trap** — calling an `@Async` method from inside the same bean bypasses the Spring proxy. `ScrapeService` self-injects `lateinit var self: ScrapeService` via `@Lazy`; services that need async are declared `open` (Kotlin) so they can be proxied.
-- **Arabic content** — tender documents and supplier pages are frequently Arabic. PDF export loads `NotoSansArabic-Regular.ttf` from resources with a Helvetica fallback; prompts ask for bilingual handling.
+- **Arabic content** — tender documents and supplier pages are frequently Arabic. PDFs use Noto Sans and Noto Sans Arabic from resources, shaped with ICU; prompts ask for bilingual handling.
 - **CORS** — backend allows `http://localhost:3000` only (`SecurityConfig.corsConfigurationSource()`).
 - **Two agent files** — `AGENTS.md` (root, for Codex) is a mirror of this file and differs only in its opening line. Change one, change the other. `frontend/CLAUDE.md` just imports `frontend/AGENTS.md`.
 - **Other docs** — `RUNNING.md` covers run/setup detail; `Specta Technical Core Build Spec v1.md` (repo root) is the original product spec; `contracts/` holds the JSON Schemas §13A requires (TenderLine, Product, ComplianceVerdict — draft 2020-12, verified by `ContractSchemaTest`, and they describe the spec's target shape, not today's tables); `docs/specta-gap-analysis.md` tracks the build spec backlog (written 2026-07-25, its data-model section predates the V3 schema); `docs/specta-build-plan.md` tracks the phased work toward the build spec and supersedes `docs/specta-gap-analysis.md` (stale, pre-V3); designs and plans live in `docs/superpowers/`.

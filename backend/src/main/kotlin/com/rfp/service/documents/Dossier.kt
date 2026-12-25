@@ -12,7 +12,7 @@ import java.security.MessageDigest
 import java.time.LocalDate
 
 /** Raise it when the same dossier would give other files. */
-const val DOCUMENTS_VERSION = "docs-3"
+const val DOCUMENTS_VERSION = "docs-4"
 
 /** A place in a file somebody can open and look at. */
 data class SourcePlace(
@@ -62,6 +62,9 @@ data class DossierProject(
     val language: String, val digits: String,
 )
 
+/** The company's layout a document is printed in; [fileHash] makes it part of what a revision is made from. */
+data class TemplateRef(val kind: String, val documentId: Long, val name: String, val fileHash: String)
+
 /** [current]: nothing the letter speaks of has changed since it was approved. */
 data class DossierLetter(val body: String, val approved: Boolean, val current: Boolean)
 
@@ -79,6 +82,7 @@ data class Dossier(
     val letter: DossierLetter? = null,
     /** False for a working paper, which needs no letter. */
     val submission: Boolean = true,
+    val templates: List<TemplateRef> = emptyList(),
 ) {
     /**
      * Why this may not go to a client yet. Every page of a dossier with blockers is marked as a draft. A line without

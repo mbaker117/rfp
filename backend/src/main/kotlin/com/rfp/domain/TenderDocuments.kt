@@ -69,3 +69,21 @@ data class DocumentLetter(
     val approvedAt: Instant? = null,
     val updatedAt: Instant = Instant.now(),
 )
+
+/** The company's own layout for one kind of document in one language. */
+@Entity
+@Table(name = "document_template")
+data class DocumentTemplate(
+    @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
+    val id: Long = 0,
+    @TenantId
+    val tenantId: UUID = com.rfp.tenancy.TenantContext.DEFAULT,
+    /** `letter`, `matrix_docx`, `matrix_xlsx` or `quote`. */
+    val kind: String,
+    val language: String,
+    val name: String,
+    val documentId: Long,
+    val active: Boolean = true,
+    val createdBy: Long? = null,
+    val createdAt: Instant = Instant.now(),
+)

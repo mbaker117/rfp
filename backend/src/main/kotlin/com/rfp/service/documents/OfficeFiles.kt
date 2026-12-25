@@ -33,7 +33,11 @@ internal object OfficeFiles {
         core.setTitleProperty(title)
         core.setCreatedProperty(Optional.of(day))
         core.setModifiedProperty(Optional.of(day))
-        metadata(dossier, issue).forEach { (name, value) -> file.properties.customProperties.addProperty(name, value) }
+        val custom = file.properties.customProperties
+        metadata(dossier, issue).forEach { (name, value) ->
+            // A template saved from one of our own documents already has them.
+            custom.underlyingProperties.propertyList.firstOrNull { it.name == name }?.let { it.lpwstr = value } ?: custom.addProperty(name, value)
+        }
         return stable(ByteArrayOutputStream().also(file::write).toByteArray())
     }
 

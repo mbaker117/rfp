@@ -58,6 +58,8 @@ class SecurityConfig(private val jwtFilter: JwtFilter) {
         config.allowedMethods = listOf("GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH")
         config.allowedHeaders = listOf("Authorization", "Content-Type")
         config.allowCredentials = true
+        // A download keeps the name the server gives it, "DRAFT" included.
+        config.exposedHeaders = listOf("Content-Disposition")
         val source = UrlBasedCorsConfigurationSource()
         source.registerCorsConfiguration("/**", config)
         return source

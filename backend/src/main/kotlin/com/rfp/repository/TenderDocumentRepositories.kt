@@ -5,6 +5,7 @@ import com.rfp.domain.DocumentRevision
 import com.rfp.domain.DocumentRevisionFile
 import com.rfp.domain.DocumentRevisionFileId
 import com.rfp.domain.DocumentSetup
+import com.rfp.domain.DocumentTemplate
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.repository.query.Param
@@ -24,3 +25,7 @@ interface DocumentRevisionFileRepository : JpaRepository<DocumentRevisionFile, D
 }
 
 interface DocumentLetterRepository : JpaRepository<DocumentLetter, Long>
+
+interface DocumentTemplateRepository : JpaRepository<DocumentTemplate, Long> {
+    fun findByActiveTrueOrderByKindAscLanguageAsc(): List<DocumentTemplate>
+}

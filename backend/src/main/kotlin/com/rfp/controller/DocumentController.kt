@@ -10,6 +10,7 @@ import com.rfp.service.documents.MissingSourceException
 import com.rfp.service.documents.RevisionDto
 import com.rfp.service.documents.SetupBody
 import com.rfp.service.documents.SheetReport
+import com.rfp.service.documents.TemplateException
 import com.rfp.service.documents.UploadedSheet
 import com.rfp.service.tender.ReviewConflictException
 import org.springframework.http.ResponseEntity
@@ -78,9 +79,8 @@ class DocumentController(private val tenderRepo: TenderRepository, private val d
         return documents.overview(tender)
     }
 
-    /** The name is shown and stored, so only its last part is taken, without control characters. */
-    private fun sheet(file: MultipartFile) = UploadedSheet(file.originalFilename.orEmpty().substringAfterLast('/').substringAfterLast('\\').filterNot(Char::isISOControl).takeLast(200).ifEmpty { "datasheet.pdf" }, file.bytes)
+    private fun sheet(file: MultipartFile) = UploadedSheet(uploadName(file, "datasheet.pdf"), file.bytes)
 
-    @ExceptionHandler(ReviewConflictException::class, MissingSourceException::class)
+    @ExceptionHandler(ReviewConflictException::class, MissingSourceException::class, TemplateException::class)
     fun conflict(e: RuntimeException): ResponseEntity<Map<String, String?>> = ResponseEntity.status(409).body(mapOf("error" to e.message))
 }

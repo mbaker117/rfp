@@ -1,4 +1,4 @@
-import type { Supplier, RfpReport, AdminUser, AdminProduct, AdminTender, PageResult, IngestRecord, SelectedProduct, ProposalAlternative, ProposalLine, Proposal, ProductSearchResult, CrawlRunSummary, CrawlRunDetail, TenderSummary, ReviewQueue, TenderReview, ReviewLine, LineEdit } from './types';
+import type { Supplier, RfpReport, AdminUser, AdminProduct, AdminTender, PageResult, IngestRecord, SelectedProduct, ProposalAlternative, ProposalLine, Proposal, ProductSearchResult, CrawlRunSummary, CrawlRunDetail, TenderSummary, ReviewQueue, TenderReview, ReviewLine, LineEdit, Decision, DecisionDetails, DecisionResult, Learned, MatchAlias, MatchQuality, MatchRule, RuleDraft } from './types';
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
 
@@ -89,11 +89,14 @@ export const api = {
   async uploadRfp(
     file: File,
     supplierIds: number[],
-    token: string
+    token: string,
+    parties: { clientRef?: string; consultant?: string } = {}
   ): Promise<{ rfpId: number }> {
     const form = new FormData();
     form.append('file', file);
     supplierIds.forEach(id => form.append('supplierIds', String(id)));
+    if (parties.clientRef?.trim()) form.append('clientRef', parties.clientRef.trim());
+    if (parties.consultant?.trim()) form.append('consultant', parties.consultant.trim());
     const res = await fetch(`${BASE}/rfp/upload`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
@@ -147,6 +150,52 @@ export const api = {
     },
   },
 
+  /** What a person decides about each line's product. */
+  matches: {
+    async decide(rfpId: number, lineId: number, decision: Decision, token: string): Promise<DecisionResult> {
+      return json(await fetch(`${BASE}/rfp/${rfpId}/lines/${lineId}/decision`, { method: 'PUT', headers: authHeaders(token), body: JSON.stringify(decision) }));
+    },
+    async undo(rfpId: number, lineId: number, token: string): Promise<void> {
+      const res = await fetch(`${BASE}/rfp/${rfpId}/lines/${lineId}/decision`, { method: 'DELETE', headers: authHeaders(token) });
+      if (!res.ok) throw await apiError(res);
+    },
+    async accept(rfpId: number, lineIds: number[], token: string): Promise<{ accepted: number }> {
+      return json(await fetch(`${BASE}/rfp/${rfpId}/decisions/accept`, { method: 'POST', headers: authHeaders(token), body: JSON.stringify({ lineIds }) }));
+    },
+    async search(rfpId: number, lineId: number, q: string, token: string): Promise<ProductSearchResult[]> {
+      return json(await fetch(`${BASE}/rfp/${rfpId}/lines/${lineId}/search?${new URLSearchParams({ q })}`, { headers: authHeaders(token) }));
+    },
+    async setParties(rfpId: number, parties: { clientRef: string; consultant: string }, token: string): Promise<void> {
+      const res = await fetch(`${BASE}/rfp/${rfpId}/parties`, { method: 'PATCH', headers: authHeaders(token), body: JSON.stringify(parties) });
+      if (!res.ok) throw await apiError(res);
+    },
+  },
+
+  /** Admin: what the matcher was taught, and how far to trust it. */
+  matching: {
+    async aliases(token: string): Promise<MatchAlias[]> {
+      return json(await fetch(`${BASE}/admin/match-aliases`, { headers: authHeaders(token) }));
+    },
+    async setAlias(id: number, status: 'active' | 'off', token: string): Promise<MatchAlias> {
+      return json(await fetch(`${BASE}/admin/match-aliases/${id}`, { method: 'PATCH', headers: authHeaders(token), body: JSON.stringify({ status }) }));
+    },
+    async rules(token: string): Promise<MatchRule[]> {
+      return json(await fetch(`${BASE}/admin/match-rules`, { headers: authHeaders(token) }));
+    },
+    async createRule(draft: RuleDraft, token: string): Promise<MatchRule> {
+      return json(await fetch(`${BASE}/admin/match-rules`, { method: 'POST', headers: authHeaders(token), body: JSON.stringify(draft) }));
+    },
+    async setRule(id: number, active: boolean, token: string): Promise<MatchRule> {
+      return json(await fetch(`${BASE}/admin/match-rules/${id}`, { method: 'PATCH', headers: authHeaders(token), body: JSON.stringify({ active }) }));
+    },
+    async shareRule(id: number, token: string): Promise<MatchRule> {
+      return json(await fetch(`${BASE}/admin/match-rules/${id}/share`, { method: 'POST', headers: authHeaders(token) }));
+    },
+    async quality(token: string): Promise<MatchQuality> {
+      return json(await fetch(`${BASE}/admin/match-quality`, { headers: authHeaders(token) }));
+    },
+  },
+
   proposals: {
     async generate(rfpId: number, token: string): Promise<{ status: string }> {
       const res = await fetch(`${BASE}/rfp/${rfpId}/proposals`, {
@@ -162,14 +211,14 @@ export const api = {
       return json<Proposal[]>(res);
     },
     async override(
-      rfpId: number, proposalId: number, lineId: number, productId: number, token: string
-    ): Promise<{ status: string }> {
+      rfpId: number, proposalId: number, lineId: number, productId: number, token: string, details: DecisionDetails = {}
+    ): Promise<{ status: string; learned?: Learned | null }> {
       const res = await fetch(`${BASE}/rfp/${rfpId}/proposals/${proposalId}/lines/${lineId}`, {
         method: 'PATCH',
         headers: authHeaders(token),
-        body: JSON.stringify({ productId }),
+        body: JSON.stringify({ productId, ...details }),
       });
-      return json<{ status: string }>(res);
+      return json(res);
     },
     async search(
       rfpId: number, proposalId: number, lineId: number, q: string, token: string

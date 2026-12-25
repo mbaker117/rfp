@@ -51,6 +51,14 @@ export interface MatchResultItem {
   relaxations?: string[];
   /** Why this product was put first, in the model's words. */
   explanation?: string | null;
+  /** Read by the matcher, not chosen by anybody. */
+  suggestedProductId?: number | null;
+  /** Missing on results from before routes existed, which need a person. */
+  route?: Route;
+  confidence?: number | null;
+  rulesApplied?: AppliedRule[] | string;
+  accessories?: Accessory[] | string;
+  decision?: { outcome: 'product' | 'not_found' | 'no_bid'; productId: number | null; name: string | null; mpn: string | null; decidedAt: string } | null;
   /** The verdict on the product as a whole; null when there is none. */
   lineVerdict?: Verdict | null;
   description: string;
@@ -64,8 +72,73 @@ export interface MatchResultItem {
   alternatives: Alternative[];
 }
 
+export type Route = 'auto_suggested' | 'needs_review' | 'not_found';
+
+export interface AppliedRule { ruleId: number; version: number; type: string; note: string | null; effect: string }
+
+/** [productId] is null when none of the tender's suppliers offers it. */
+export interface Accessory { ruleId: number; mpn: string; productId: number | null; name: string | null }
+
+export type LearnScope = 'none' | 'tender' | 'client' | 'consultant' | 'alias_global';
+
+export interface DecisionDetails { reason?: string; learnScope?: LearnScope; aliasText?: string; note?: string }
+
+export interface Decision extends DecisionDetails { outcome: 'product' | 'not_found' | 'no_bid'; productId?: number }
+
+export interface Learned { kind: 'rule' | 'alias'; id: number; status: 'applied' | 'no_effect' | 'pending' | 'conflict'; message: string }
+
+export interface DecisionResult { outcome: string; productId: number | null; learned: Learned | null }
+
+export interface RulePredicate { when?: unknown; product?: unknown; accessory?: { mpn: string } }
+
+export interface RuleDraft {
+  scope: 'global' | 'client' | 'consultant' | 'class' | 'principal' | 'tender';
+  scopeRef: string | null;
+  type: 'exclude' | 'require' | 'prefer' | 'accessory_bundle' | 'equal_allowed' | 'equal_forbidden';
+  predicate: RulePredicate;
+  note: string | null;
+}
+
+export interface MatchRule extends RuleDraft {
+  id: number;
+  priority: number;
+  active: boolean;
+  version: number;
+  source: 'manual' | 'correction';
+  /** Set: it applies to this user's tenders only. */
+  userId: number | null;
+  updatedAt: string;
+}
+
+export interface MatchAlias {
+  id: number;
+  alias: string;
+  status: 'active' | 'off' | 'pending' | 'conflict';
+  productId: number | null;
+  productName: string | null;
+  mpn: string | null;
+  classId: number | null;
+  className: string | null;
+  requestedBy: number | null;
+}
+
+export interface MatchQuality {
+  judged: number;
+  autoSuggested: number;
+  autoOverturned: number;
+  /** Null until a confident suggestion was judged. */
+  falseConfidentRate: number | null;
+  target: number;
+  currentThreshold: number;
+  calibration: { buckets: { from: number; to: number; judged: number; correct: number }[]; threshold: number | null; above: number; wrongAbove: number; enough: boolean };
+  corrections: number;
+  correctionsByReason: Record<string, number>;
+}
+
 export interface RfpReport {
   rfpId: number;
+  clientRef?: string | null;
+  consultant?: string | null;
   status: string;
   lineCount: number;
   items: MatchResultItem[];
@@ -222,6 +295,8 @@ export interface ProductSearchResult {
   lineVerdict?: Verdict | null;
   /** Requirements it fails or does not state. */
   notConfirmed?: string[];
+  /** A rule says not to offer it on this line. */
+  ruledOut?: boolean;
   price: number | null;
   currency: string;
   supplierName: string;

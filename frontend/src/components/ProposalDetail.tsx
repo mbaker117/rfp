@@ -1,11 +1,13 @@
 'use client';
 import { Fragment, useState, useCallback, useEffect } from 'react';
-import type { Proposal, ProposalLine, ProposalAlternative, ProductSearchResult } from '@/src/lib/types';
+import type { DecisionDetails, Learned, Proposal, ProposalLine, ProposalAlternative, ProductSearchResult } from '@/src/lib/types';
 import { api } from '@/src/lib/api';
 import { isSafeExternalUrl } from '@/src/lib/url';
+import { RememberForm } from '@/src/components/RememberForm';
+import { VerdictChip } from '@/src/components/VerdictChip';
 
 function AcceptBar({ value }: { value: number | null }) {
-  if (value === null) return <span className="text-xs text-slate-400 animate-pulse">computing…</span>;
+  if (value === null) return <span className="text-xs text-slate-500">no estimate</span>;
   const color = value >= 70 ? 'bg-emerald-500' : value >= 40 ? 'bg-amber-400' : 'bg-red-400';
   return (
     <div className="flex items-center gap-2">
@@ -46,6 +48,8 @@ function AlternativeCard({
       {alt.mpn && <p className="text-xs text-slate-400 font-mono">{alt.mpn}</p>}
       <div className="flex items-center gap-3 mt-1 text-xs text-slate-500">
         <span>Score: {alt.score}</span>
+        {'lineVerdict' in alt && <VerdictChip verdict={alt.lineVerdict} />}
+        {'ruledOut' in alt && alt.ruledOut && <span className="text-red-700">A rule says not to offer this here.</span>}
         {alt.price !== null && alt.price !== undefined && (
           <span>{alt.price} {alt.currency}</span>
         )}
@@ -63,7 +67,7 @@ interface ChangePanelProps {
   proposalId: number;
   line: ProposalLine;
   token: string;
-  onOverride: (lineId: number, productId: number) => void;
+  onOverride: (lineId: number, productId: number, name: string) => void;
 }
 
 function ChangePanel({ rfpId, proposalId, line, token, onOverride }: ChangePanelProps) {
@@ -93,7 +97,7 @@ function ChangePanel({ rfpId, proposalId, line, token, onOverride }: ChangePanel
               <AlternativeCard
                 key={alt.productId}
                 alt={alt}
-                onSelect={() => onOverride(line.lineId, alt.productId)}
+                onSelect={() => onOverride(line.lineId, alt.productId, alt.name)}
               />
             ))}
           </div>
@@ -116,7 +120,7 @@ function ChangePanel({ rfpId, proposalId, line, token, onOverride }: ChangePanel
               <AlternativeCard
                 key={r.productId}
                 alt={r}
-                onSelect={() => onOverride(line.lineId, r.productId)}
+                onSelect={() => onOverride(line.lineId, r.productId, r.name)}
               />
             ))}
           </div>
@@ -131,13 +135,19 @@ interface Props {
   proposal: Proposal;
   token: string;
   onProposalChange: () => void;
+  clientRef?: string | null;
+  consultant?: string | null;
+  isAdmin?: boolean;
 }
 
-export function ProposalDetail({ rfpId, proposal, token, onProposalChange }: Props) {
+export function ProposalDetail({ rfpId, proposal, token, onProposalChange, clientRef, consultant, isAdmin }: Props) {
   const [expandedLineId, setExpandedLineId] = useState<number | null>(null);
   const [changingLineId, setChangingLineId] = useState<number | null>(null);
   const [overridingLineId, setOverridingLineId] = useState<number | null>(null);
   const [overrideStartTime, setOverrideStartTime] = useState<number | null>(null);
+  const [picked, setPicked] = useState<{ lineId: number; productId: number; name: string } | null>(null);
+  const [learned, setLearned] = useState<Learned | null>(null);
+  const [error, setError] = useState('');
 
   // Poll every 2s while an override is in flight, until acceptanceProbability appears or 30s timeout
   useEffect(() => {
@@ -154,15 +164,19 @@ export function ProposalDetail({ rfpId, proposal, token, onProposalChange }: Pro
     return () => clearTimeout(t);
   }, [overridingLineId, proposal.lines, onProposalChange, overrideStartTime]);
 
-  const handleOverride = useCallback(async (lineId: number, productId: number) => {
+  const handleOverride = useCallback(async (lineId: number, productId: number, details: DecisionDetails) => {
     setOverridingLineId(lineId);
     setOverrideStartTime(Date.now());
-    setChangingLineId(null);
+    setError('');
     try {
-      await api.proposals.override(rfpId, proposal.id, lineId, productId, token);
+      const result = await api.proposals.override(rfpId, proposal.id, lineId, productId, token, details);
+      setLearned(result.learned ?? null);
+      setPicked(null);
+      setChangingLineId(null);
       onProposalChange();
       // overridingLineId is intentionally NOT cleared here — the useEffect polls until done
-    } catch {
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
       setOverridingLineId(null);
       setOverrideStartTime(null);
     }
@@ -174,7 +188,7 @@ export function ProposalDetail({ rfpId, proposal, token, onProposalChange }: Pro
         <div className="text-sm text-slate-500">
           Acceptance rate:
           <span className="font-semibold text-slate-900 ml-1">
-            {proposal.acceptanceRate?.toFixed(1) ?? '—'}%
+            {proposal.acceptanceRate === null ? 'no estimate' : `${proposal.acceptanceRate.toFixed(1)}%`}
           </span>
         </div>
         <div className="text-sm text-slate-500">
@@ -189,6 +203,9 @@ export function ProposalDetail({ rfpId, proposal, token, onProposalChange }: Pro
           </span>
         )}
       </div>
+
+      {error && <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2">{error}</p>}
+      {learned && <p role="status" className="text-sm text-slate-800 bg-slate-100 rounded-md px-3 py-2">{learned.message}</p>}
 
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
         <table className="w-full text-sm">
@@ -257,7 +274,7 @@ export function ProposalDetail({ rfpId, proposal, token, onProposalChange }: Pro
                   </td>
                   <td className="px-4 py-3" onClick={e => e.stopPropagation()}>
                     <button
-                      onClick={() => setChangingLineId(changingLineId === line.lineId ? null : line.lineId)}
+                      onClick={() => { setPicked(null); setChangingLineId(changingLineId === line.lineId ? null : line.lineId); }}
                       className="text-xs border border-slate-300 rounded px-2 py-1 hover:bg-slate-50 transition-colors"
                     >
                       {changingLineId === line.lineId ? 'Cancel' : 'Change'}
@@ -276,13 +293,23 @@ export function ProposalDetail({ rfpId, proposal, token, onProposalChange }: Pro
                 {changingLineId === line.lineId && (
                   <tr className="bg-indigo-50">
                     <td colSpan={7} className="px-4 pb-4">
-                      <ChangePanel
-                        rfpId={rfpId}
-                        proposalId={proposal.id}
-                        line={line}
-                        token={token}
-                        onOverride={handleOverride}
-                      />
+                      {picked?.lineId === line.lineId ? (
+                        <div className="pt-4 max-w-xl">
+                          <RememberForm
+                            action={`Use ${picked.name}`} description={line.description ?? ''} clientRef={clientRef} consultant={consultant} isAdmin={isAdmin}
+                            busy={overridingLineId === line.lineId} onCancel={() => setPicked(null)}
+                            onSubmit={details => void handleOverride(line.lineId, picked.productId, details)}
+                          />
+                        </div>
+                      ) : (
+                        <ChangePanel
+                          rfpId={rfpId}
+                          proposalId={proposal.id}
+                          line={line}
+                          token={token}
+                          onOverride={(lineId, productId, name) => setPicked({ lineId, productId, name })}
+                        />
+                      )}
                     </td>
                   </tr>
                 )}

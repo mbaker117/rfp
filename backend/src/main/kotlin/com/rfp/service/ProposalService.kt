@@ -18,8 +18,22 @@ data class EnrichedAlt(
     val price: BigDecimal?, val currency: String,
     val description: String?, val manualLink: String?, val supplierName: String,
     /** Requirements this product does not meet. */
-    val relaxations: List<String> = emptyList()
-)
+    val relaxations: List<String> = emptyList(),
+    val lineVerdict: String? = null
+) {
+    companion object {
+        private val log = org.slf4j.LoggerFactory.getLogger(EnrichedAlt::class.java)
+        /** A field added by the matcher later must not hide every alternative from the proposals. */
+        private val mapper = ObjectMapper().apply { findAndRegisterModules() }
+            .configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+
+        /** `match_result.alternatives`, as the matcher writes it. */
+        fun parse(json: String?): List<EnrichedAlt> {
+            if (json == null || json == "[]") return emptyList()
+            return try { mapper.readValue(json) } catch (e: Exception) { log.error("Alternatives cannot be read and are left out", e); emptyList() }
+        }
+    }
+}
 
 data class SelectedProductDto(
     val id: Long, val name: String, val mpn: String?,
@@ -97,7 +111,7 @@ open class ProposalService(
             val matchResult = matchResultRepo.findByLineId(line.id)
             // The alternatives also list near misses, for a person to look at. A proposal may choose only one that
             // falls short in nothing the match itself does not, or "cheapest" would offer an unsafe product.
-            val alts: List<EnrichedAlt> = parseAlts(matchResult?.alternatives)
+            val alts: List<EnrichedAlt> = EnrichedAlt.parse(matchResult?.alternatives)
                 .filter { alt -> matchResult != null && alt.relaxations.all { it in matchResult.relaxations } }
 
             // What a person decided holds in every variant.
@@ -125,11 +139,6 @@ open class ProposalService(
                 llmReasoning = estimate?.reasoning
             ))
         }
-    }
-
-    private fun parseAlts(alternativesJson: String?): List<EnrichedAlt> {
-        if (alternativesJson == null || alternativesJson == "[]") return emptyList()
-        return try { mapper.readValue(alternativesJson) } catch (_: Exception) { emptyList() }
     }
 
     private fun selectBestAcceptance(
@@ -258,7 +267,7 @@ open class ProposalService(
 
         // Fetch match result and alts for context (failure is non-fatal)
         val mr = try { matchResultRepo.findByLineId(lineId) } catch (_: Exception) { null }
-        val alts: List<EnrichedAlt> = parseAlts(mr?.alternatives)
+        val alts: List<EnrichedAlt> = EnrichedAlt.parse(mr?.alternatives)
 
         // Re-estimate acceptance for new product
         val line = pl.line
@@ -297,7 +306,7 @@ open class ProposalService(
             val pLines = proposalLineRepo.findByProposalId(proposal.id)
             val lineDtos = pLines.map { pl ->
                 val mr = matchResultRepo.findByLineId(pl.line.id)
-                val alts: List<EnrichedAlt> = parseAlts(mr?.alternatives)
+                val alts: List<EnrichedAlt> = EnrichedAlt.parse(mr?.alternatives)
                 val sp = pl.selectedProduct?.let { p ->
                     val price = productPriceRepo.findById(p.id).orElse(null)
                     val attrs: Map<String, Any> = try { mapper.readValue(p.attributes) } catch (_: Exception) { emptyMap() }

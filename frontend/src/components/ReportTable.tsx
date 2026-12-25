@@ -1,45 +1,11 @@
 'use client';
 import { Fragment, useState } from 'react';
 import { VerdictChip } from '@/src/components/VerdictChip';
+import { asArray } from '@/src/lib/json';
+import { causeText, reasonText } from '@/src/lib/matching';
 import type { MatchResultItem, AttributeVerdict, Alternative } from '@/src/lib/types';
 
-// The backend stores attribute_verdicts / alternatives as jsonb and serializes
-// them as raw JSON strings, so accept either a parsed array or a string.
-function asArray<T>(value: T[] | string | null | undefined): T[] {
-  if (Array.isArray(value)) return value;
-  if (typeof value === 'string') {
-    try {
-      const parsed = JSON.parse(value);
-      return Array.isArray(parsed) ? (parsed as T[]) : [];
-    } catch { return []; }
-  }
-  return [];
-}
-
-const REASONS: Record<string, string> = {
-  brand_not_carried: 'The required make is not carried',
-  no_compliant_product: 'Nothing meets the requirements',
-  no_product_in_class: 'No products of this kind',
-  class_uncertain: 'Kind of product unclear',
-  nothing_to_check: 'No requirements to check',
-  named_product_deviates: 'The named product differs',
-  named_product_unconfirmed: 'The catalog does not confirm everything about the named product',
-  no_confident_choice: 'No clear best product',
-};
-
-const CAUSES: Record<string, string> = {
-  product_missing_attr: 'not in the catalog',
-  no_attribute_def: 'not a known property of this product type',
-  value_not_comparable: 'the catalog value cannot be compared',
-  below_requirement: 'lower than required',
-  above_limit: 'higher than allowed',
-  wrong_value: 'different from what is required',
-};
-
-function reasonText(item: MatchResultItem): string | null {
-  if (item.reason === 'requirements_set_aside') return `Does not confirm: ${(item.relaxations ?? []).join(', ')}`;
-  return item.reason ? REASONS[item.reason] ?? item.reason.replaceAll('_', ' ') : null;
-}
+const DECIDED = { product: '', not_found: 'No suitable product', no_bid: 'Not quoted' };
 
 const show = (v: unknown) =>
   v === null || v === undefined ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v);
@@ -91,7 +57,7 @@ function ExpandedRow({ item }: { item: MatchResultItem }) {
                         v.verdict === 'COMPLIANT' ? 'text-emerald-600'
                         : v.verdict === 'DEVIATION' ? 'text-red-600'
                         : 'text-slate-400'
-                      }`}>{v.verdict}{v.cause && <span className="block font-normal text-slate-500">{CAUSES[v.cause] ?? v.cause}</span>}</td>
+                      }`}>{v.verdict}{causeText(v) && <span className="block font-normal text-slate-500">{causeText(v)}</span>}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -164,8 +130,11 @@ export function ReportTable({ items }: { items: MatchResultItem[] }) {
                   {reasonText(item) && <span className="block mt-1 text-xs text-slate-500">{reasonText(item)}</span>}
                   {item.needsReview && <span className="block mt-1 text-xs text-amber-800">needs review</span>}
                 </td>
-                <td className="px-4 py-3 text-slate-700">{item.matchedProduct ?? '—'}</td>
-                <td className="px-4 py-3 text-slate-500 font-mono text-xs">{item.mpn ?? '—'}</td>
+                <td className="px-4 py-3 text-slate-700">
+                  {item.decision ? item.decision.name ?? DECIDED[item.decision.outcome] : item.matchedProduct ?? '—'}
+                  {item.decision && <span className="block text-xs text-emerald-700">decided</span>}
+                </td>
+                <td className="px-4 py-3 text-slate-500 font-mono text-xs">{(item.decision ? item.decision.mpn : item.mpn) ?? '—'}</td>
               </tr>
               {expanded.has(item.lineId) && <ExpandedRow key={`${item.lineId}-exp`} item={item} />}
             </Fragment>

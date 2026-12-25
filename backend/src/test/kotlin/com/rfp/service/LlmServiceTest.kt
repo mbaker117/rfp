@@ -289,6 +289,27 @@ class LlmServiceTest {
     }
 
     @Test
+    fun `an answer without a usable estimate is a failure, not an acceptance of zero`() {
+        listOf("""{"lines":[]}""", """{"probability":"high"}""", """{"probability":140}""").forEach { answer ->
+            val llmClient = mockk<LlmClient>(relaxed = true)
+            every { llmClient.callDetailed(any(), any()) } returns LlmResponse(truncated = false, text = answer)
+            org.assertj.core.api.Assertions.assertThatThrownBy { LlmService(llmClient).estimateAcceptance("x", emptyMap(), "p", null, emptyMap(), "", null, "JOD") }
+                .isInstanceOf(LlmException::class.java)
+        }
+    }
+
+    @Test
+    fun `a useless estimate is asked for again the next time, a good one is not`() {
+        val llmClient = mockk<LlmClient>(relaxed = true)
+        val service = LlmService(llmClient)
+        fun ask() = service.estimateAcceptance("x", emptyMap(), "p", null, emptyMap(), "", null, "JOD")
+        every { llmClient.callDetailed(any(), any()) } returns LlmResponse(truncated = false, text = "Sorry") andThen LlmResponse(truncated = false, text = """{"probability":70,"reasoning":"r"}""") andThen LlmResponse(truncated = false, text = "Sorry")
+        org.assertj.core.api.Assertions.assertThatThrownBy { ask() }
+        assertThat(ask().probability).isEqualTo(70)
+        assertThat(ask().probability).isEqualTo(70)
+    }
+
+    @Test
     fun `crawl candidate and schema hints remain untrusted user data`() {
         val client = RecordingClient(validCrawlResponse())
         val service = LlmService(client)

@@ -716,11 +716,15 @@ class LlmService(
             Attribute verdicts: $verdictsStr
             Price: $priceStr
         """.trimIndent()
-        val json = parseJson(call(system, user, "estimate_acceptance"))
-        return AcceptanceEstimate(
-            probability = json["probability"]?.asInt() ?: 0,
-            reasoning = json["reasoning"]?.asText() ?: ""
-        )
+        val json = runCatching { parseJson(call(system, user, "estimate_acceptance")) }
+        // No estimate is not an estimate of zero, which would read as "this product will be refused".
+        val probability = json.getOrNull()?.get("probability")?.takeIf { it.isNumber && it.asInt() in 0..100 }?.asInt()
+        if (probability == null) {
+            // Kept, the same useless answer would come back every time until a restart.
+            cache.remove(cacheKey("estimate_acceptance", llmClient, system, user))
+            throw json.exceptionOrNull() ?: LlmException("The model gave no usable acceptance estimate")
+        }
+        return AcceptanceEstimate(probability, json.getOrThrow()["reasoning"]?.asText() ?: "")
     }
 
     private fun sha256(input: String): String =

@@ -3,8 +3,10 @@ package com.rfp.controller
 import com.ninjasquad.springmockk.MockkBean
 import com.rfp.config.SecurityConfig
 import com.rfp.domain.Tender
+import com.rfp.domain.TenderLine
 import com.rfp.repository.ProductClassRepository
 import com.rfp.repository.ProductRepository
+import com.rfp.repository.TenderLineRepository
 import com.rfp.repository.TenderRepository
 import com.rfp.security.JwtUtil
 import com.rfp.service.matching.*
@@ -30,6 +32,8 @@ import java.util.Optional
 class MatchDecisionControllerTest {
     @Autowired lateinit var mvc: MockMvc
     @MockkBean lateinit var tenderRepo: TenderRepository
+    @MockkBean lateinit var lineRepo: TenderLineRepository
+    @MockkBean lateinit var finder: ProductFinder
     @MockkBean lateinit var corrections: CorrectionService
     @MockkBean lateinit var aliases: MatchAliasService
     @MockkBean lateinit var productRepo: ProductRepository
@@ -61,7 +65,20 @@ class MatchDecisionControllerTest {
         decide(2).andExpect(status().isForbidden)
         mvc.perform(delete("/rfp/2/lines/5/decision").with(csrf())).andExpect(status().isForbidden)
         mvc.perform(get("/admin/match-aliases")).andExpect(status().isForbidden)
-        verify { listOf(corrections, aliases) wasNot Called }
+        mvc.perform(post("/rfp/2/decisions/accept").with(csrf()).contentType(MediaType.APPLICATION_JSON).content("""{"lineIds":[5]}""")).andExpect(status().isForbidden)
+        mvc.perform(get("/rfp/2/lines/5/search?q=x")).andExpect(status().isForbidden)
+        verify { listOf(corrections, aliases, finder) wasNot Called }
+    }
+
+    @Test
+    @WithMockUser(username = "1")
+    fun `a search is for a line of one's own tender`() {
+        val theirs = mine.copy(id = 2L, userId = 2L)
+        every { lineRepo.findById(5L) } returns Optional.of(TenderLine(id = 5L, tender = mine, rawText = "x"))
+        every { lineRepo.findById(8L) } returns Optional.of(TenderLine(id = 8L, tender = theirs, rawText = "x"))
+        every { finder.search(any(), "abb") } returns listOf(SearchResultDto(9, "p", null, 50, Answer.DEVIATION, listOf("poles"), true, null, "JOD", "S"))
+        mvc.perform(get("/rfp/1/lines/5/search?q=abb")).andExpect(status().isOk).andExpect(jsonPath("$[0].notConfirmed[0]").value("poles")).andExpect(jsonPath("$[0].ruledOut").value(true))
+        mvc.perform(get("/rfp/1/lines/8/search?q=abb")).andExpect(status().isNotFound)
     }
 
     @Test

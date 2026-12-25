@@ -3,11 +3,14 @@ package com.rfp.controller
 import com.rfp.domain.MatchAlias
 import com.rfp.repository.ProductClassRepository
 import com.rfp.repository.ProductRepository
+import com.rfp.repository.TenderLineRepository
 import com.rfp.repository.TenderRepository
 import com.rfp.service.matching.CorrectionService
 import com.rfp.service.matching.DecisionRequest
 import com.rfp.service.matching.DecisionResult
 import com.rfp.service.matching.MatchAliasService
+import com.rfp.service.matching.ProductFinder
+import com.rfp.service.matching.SearchResultDto
 import com.rfp.service.tender.ReviewConflictException
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.Authentication
@@ -19,7 +22,12 @@ fun Authentication.isAdmin(): Boolean = authorities.any { it.authority == "ROLE_
 /** What the tender's owner decides about a line's product. */
 @RestController
 @RequestMapping("/rfp/{id}")
-class MatchDecisionController(private val tenderRepo: TenderRepository, private val corrections: CorrectionService) {
+class MatchDecisionController(
+    private val tenderRepo: TenderRepository,
+    private val lineRepo: TenderLineRepository,
+    private val corrections: CorrectionService,
+    private val finder: ProductFinder,
+) {
 
     @PutMapping("/lines/{lineId}/decision")
     fun decide(@PathVariable id: Long, @PathVariable lineId: Long, @RequestBody request: DecisionRequest, auth: Authentication): DecisionResult =
@@ -29,6 +37,13 @@ class MatchDecisionController(private val tenderRepo: TenderRepository, private 
     fun undo(@PathVariable id: Long, @PathVariable lineId: Long, auth: Authentication): ResponseEntity<Void> {
         corrections.undo(tenderRepo.ownedBy(id, auth), lineId, auth.userId())
         return ResponseEntity.noContent().build()
+    }
+
+    @GetMapping("/lines/{lineId}/search")
+    fun search(@PathVariable id: Long, @PathVariable lineId: Long, @RequestParam q: String, auth: Authentication): List<SearchResultDto> {
+        tenderRepo.ownedBy(id, auth)
+        val line = lineRepo.findById(lineId).orElse(null)?.takeIf { it.tender.id == id } ?: throw NoSuchElementException("Line $lineId not found")
+        return finder.search(line, q)
     }
 
     @PostMapping("/decisions/accept")

@@ -16,6 +16,9 @@ export default function Home() {
   // Step 1
   const [file, setFile] = useState<File | null>(null);
 
+  const [clientRef, setClientRef] = useState('');
+  const [consultant, setConsultant] = useState('');
+
   // Step 2 — direct catalog upload
   const catalogInputRef = useRef<HTMLInputElement>(null);
   const [catalogFile, setCatalogFile] = useState<File | null>(null);
@@ -103,7 +106,7 @@ export default function Home() {
         .map(s => api.uploadCatalog(s.id, s.catalogFile!, token));
       await Promise.all(catalogUploads);
 
-      const { rfpId: id } = await api.uploadRfp(file, allSupplierIds, token);
+      const { rfpId: id } = await api.uploadRfp(file, allSupplierIds, token, { clientRef, consultant });
       setRfpId(id);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -173,6 +176,14 @@ export default function Home() {
                   <span className="text-emerald-600 font-medium">✓</span> {file.name}
                 </p>
               )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm text-slate-600">
+                <label>Client (optional)
+                  <input value={clientRef} onChange={e => setClientRef(e.target.value)} maxLength={200} dir="auto" className="mt-1 block w-full border border-slate-300 rounded-md px-3 py-1.5 text-slate-900" />
+                </label>
+                <label>Consultant (optional)
+                  <input value={consultant} onChange={e => setConsultant(e.target.value)} maxLength={200} dir="auto" className="mt-1 block w-full border border-slate-300 rounded-md px-3 py-1.5 text-slate-900" />
+                </label>
+              </div>
             </div>
 
             {/* Step 2 — Upload Supplier Catalog */}

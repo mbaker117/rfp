@@ -290,8 +290,24 @@ Exit: verdict accuracy on labeled attributes; a correction demonstrably changes 
 | P4.3 | Line-level verdict with fail-safe aggregation; `safety_critical`, `required_for_compliance` | §6.5 | **DONE** — `ComplianceChecker` (V28), used by the matcher, the proposal search and overrides alike. All 1,650 verdicts of the matching harness are as labelled. Nothing in the UI sets `required_for_compliance` |
 | P4.4 | `range_contains` and `superset` match ops | §3, §6.5 | **DONE** in the filter (V25); no class uses `superset` yet, and nothing in the UI sets it |
 | P4.5 | §6.6 rules engine: predicate DSL, exclude/require/prefer/bundle, scoping, priority, kill switch, audit | §6.6 | **DONE** — `RuleEngine` (V29), admin API `/admin/match-rules` |
-| P4.6 | Review UI for lines | §6.7 | MISSING |
+| P4.6 | Review UI for lines | §6.7 | **DONE** — `/rfp/[id]/products`: route filter, verdicts, alternatives, search, "Remember this?", accept green lines together; admin screen `/admin/matching` |
 | P4.7 | Per-attribute deterministic verdicts in pure code | §6.5 | **DONE**, incl. ordered lettered scales (`OrderedSpecScales`) |
+
+### P4 exit criterion: half met (2026-12-25)
+
+P4 is built (PRs #44-#48). §10's exit is *"verdict accuracy on labeled attrs; a correction demonstrably changes the next
+run (alias round-trip)"*.
+
+- **The round trip: met.** A synonym taught in one tender decides the line in another user's next tender, and switching it
+  off takes that back (`MatchingDbTest`, and by hand on the running app).
+- **Verdict accuracy: met on synthetic labels only.** 1,650 of 1,650 verdicts of the matching harness are as an
+  independent oracle labels them. Labels by a sales engineer on real lines are still missing.
+- **Calibration rests on synthetic lines.** The bar of 0.75 lets 42 of 75 through, all with the very product meant. The
+  target of at most 2% overturned needs about 150 real decisions before it says anything (`/admin/match-quality`).
+
+Not built: training a ranking on corrections (§6.8, 3) waits for about 500 of them; `required_for_compliance` and
+`safety_critical` have no screen; a rule with combined conditions can only be written through the API. Open: the safety
+list and the `BEST_ACCEPTANCE` variant (see P3).
 
 ## P5 — document preparation
 

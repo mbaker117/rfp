@@ -21,7 +21,7 @@ function StatusBadge({ status }: { status: string }) {
 }
 
 export default function ReportPage() {
-  const { token } = useAuth();
+  const { token, role } = useAuth();
   const { id } = useParams<{ id: string }>();
   const [report, setReport] = useState<RfpReport | null>(null);
   const [error, setError] = useState('');
@@ -178,6 +178,18 @@ export default function ReportPage() {
           </div>
         )}
 
+        {report.status === 'done' && report.items.length > 0 && (
+          <div className="flex items-center gap-4 text-sm text-slate-800 bg-white border border-slate-200 rounded-md px-4 py-3">
+            <span>
+              {report.items.filter(i => i.decision).length} of {report.items.length} products decided.
+              {' '}{report.items.filter(i => !i.decision && i.route === 'auto_suggested').length} suggestions are ready to accept.
+            </span>
+            <Link href={`/rfp/${id}/products`} className="ml-auto shrink-0 font-medium text-indigo-700 hover:underline">
+              Choose products
+            </Link>
+          </div>
+        )}
+
         {report.status === 'done' && (
           <div className="space-y-4">
             {proposals.length === 0 ? (
@@ -193,7 +205,7 @@ export default function ReportPage() {
                 <button
                   onClick={handleGenerateProposals}
                   disabled={generatingProposals}
-                  title="Replaces the proposals below, including products you chose by hand"
+                  title="Replaces the proposals below. Products decided under Choose products are used; changes made only inside a proposal are lost."
                   className="text-xs text-indigo-700 hover:underline disabled:opacity-40"
                 >
                   {generatingProposals ? 'Generating proposals…' : 'Generate the proposals again'}
@@ -217,6 +229,9 @@ export default function ReportPage() {
                       rfpId={Number(id)}
                       proposal={activeProposal}
                       token={token}
+                      clientRef={report.clientRef}
+                      consultant={report.consultant}
+                      isAdmin={role === 'ADMIN'}
                       onProposalChange={fetchProposals}
                     />
                   </div>

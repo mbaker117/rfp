@@ -8,6 +8,7 @@ const navItems = [
   { href: '/admin/suppliers', label: 'Suppliers' },
   { href: '/admin/products', label: 'Products' },
   { href: '/admin/catalog-review', label: 'Catalog review' },
+  { href: '/admin/matching', label: 'Matching' },
   { href: '/admin/rfps', label: 'RFPs' },
 ];
 

@@ -59,14 +59,18 @@ open class ProductRetriever(
         // Every token is quoted, so nothing in a tender is read as a search operator.
         val query = tokens.joinToString(" | ") { "'" + it.replace("'", "''").replace("\\", "") + "'" }
         val codes = if (trigrams) tokens.filter { t -> t.length >= MIN_CODE && t.any(Char::isDigit) } else emptyList()
-        // A near-exact part number outweighs any number of common words.
-        val code = if (codes.isEmpty()) "0" else "greatest(${codes.joinToString { "similarity(coalesce(lower(p.mpn), ''), ?)" }})"
+        // "NSX100F" in a product's name is as telling as its part number; "100a" and "25ka" are only values.
+        val models = tokens.filter { it.length >= MIN_CODE && it.first().isLetter() && it.any(Char::isDigit) }
+        // A near-exact part number, or a model by name, outweighs any number of common words.
+        val signs = codes.map { "similarity(coalesce(lower(p.mpn), ''), ?)" } + models.map { "(CASE WHEN to_tsvector('simple', p.name) @@ plainto_tsquery('simple', ?) THEN 1 ELSE 0 END)" }
+        val code = if (signs.isEmpty()) "0" else "greatest(${signs.joinToString()})"
+        val codeArgs = codes + models
         val sql = """SELECT id, (CASE WHEN code >= $CODE_MATCH THEN 10 + code ELSE 0 END) + words AS strength FROM (
               SELECT p.id, ts_rank_cd(i.tsv, q, 1) AS words, $code AS code
               FROM product p JOIN product_index i ON i.product_id = p.id, to_tsquery('simple', ?) q
-              WHERE p.tenant_id = ? AND $where AND (i.tsv @@ q${if (codes.isEmpty()) "" else " OR $code >= $CODE_MATCH"})
+              WHERE p.tenant_id = ? AND $where AND (i.tsv @@ q${if (signs.isEmpty()) "" else " OR $code >= $CODE_MATCH"})
             ) hits ORDER BY strength DESC, id LIMIT ?"""
-        val args = codes + query + tenantId + whereArgs + codes + limit
+        val args = codeArgs + query + tenantId + whereArgs + codeArgs + limit
         return jdbc.query(sql, { rs, _ -> rs.getLong(1) to rs.getDouble(2) }, *args.toTypedArray())
     }
 

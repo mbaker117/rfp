@@ -13,7 +13,8 @@ const VARIANT_DESCRIPTIONS: Record<string, string> = {
   CHEAPEST: 'Lowest total cost',
 };
 
-function RateBar({ value, color }: { value: number; color: string }) {
+function RateBar({ value, color }: { value: number | null; color: string }) {
+  if (value === null) return <p className="mt-1 text-sm text-slate-600">No estimate</p>;
   return (
     <div className="flex items-center gap-2 mt-1">
       <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
@@ -62,11 +63,11 @@ function ProposalCard({ proposal, onSelect }: { proposal: Proposal; onSelect: ()
         <div className="space-y-2">
           <div>
             <p className="text-xs text-slate-500">Acceptance rate</p>
-            <RateBar value={proposal.acceptanceRate ?? 0} color={acceptanceColor} />
+            <RateBar value={proposal.acceptanceRate} color={acceptanceColor} />
           </div>
           <div>
             <p className="text-xs text-slate-500">Match score</p>
-            <RateBar value={proposal.matchScore ?? 0} color={scoreColor} />
+            <RateBar value={proposal.matchScore} color={scoreColor} />
           </div>
           <div className="flex items-center gap-1.5 text-xs mt-1">
             {proposal.isComplete ? (

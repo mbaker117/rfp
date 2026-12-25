@@ -6,14 +6,12 @@ import com.rfp.domain.Proposal
 import com.rfp.domain.Supplier
 import com.rfp.domain.Tender
 import com.rfp.domain.TenderLine
-import com.rfp.repository.ProductPriceRepository
 import com.rfp.repository.ProductRepository
 import com.rfp.repository.ProposalRepository
 import com.rfp.repository.TenderLineRepository
 import com.rfp.repository.TenderRepository
 import com.rfp.repository.TenderSupplierRepository
 import com.rfp.security.JwtUtil
-import com.rfp.service.MatchingEngineService
 import com.rfp.service.ProposalDto
 import com.rfp.service.ProposalService
 import io.mockk.Called
@@ -42,8 +40,7 @@ class ProposalControllerTest {
     @MockkBean lateinit var jwtUtil: JwtUtil
     @MockkBean lateinit var tenderLineRepo: TenderLineRepository
     @MockkBean lateinit var productRepo: ProductRepository
-    @MockkBean lateinit var productPriceRepo: ProductPriceRepository
-    @MockkBean lateinit var matching: MatchingEngineService
+    @MockkBean lateinit var finder: com.rfp.service.matching.ProductFinder
     @MockkBean lateinit var tenderSupplierRepo: TenderSupplierRepository
     @MockkBean lateinit var tenderRepo: TenderRepository
     @MockkBean lateinit var proposalRepo: ProposalRepository

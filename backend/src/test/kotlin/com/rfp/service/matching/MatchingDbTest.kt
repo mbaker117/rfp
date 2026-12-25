@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.rfp.domain.*
 import com.rfp.repository.*
 import com.rfp.service.AuditLog
+import com.rfp.service.EnrichedAlt
 import com.rfp.service.LlmException
 import com.rfp.service.LlmResponse
 import com.rfp.service.LlmService
@@ -213,6 +214,17 @@ class MatchingDbTest(
     }
 
     @Test
+    fun `proposals can read the alternatives exactly as the matcher writes them`() {
+        val (_, second, _) = three()
+        prices.save(ProductPrice(productId = second.id, price = BigDecimal("12.50"), currency = "JOD"))
+        em.flush()
+        val result = match("poles" to 4, description = "alpha breaker thing")
+        val read = EnrichedAlt.parse(result.alternatives)
+        assertThat(read.map { it.productId }).hasSize(2).isEqualTo(result.others().map { it["productId"].asLong() })
+        assertThat(read.first { it.productId == second.id }.let { it.price?.toDouble() to it.lineVerdict }).isEqualTo(12.5 to "COMPLIANT")
+    }
+
+    @Test
     fun `a named product is not called matched on requirements nobody can confirm`() {
         product("Fluke 179", "FL-179", { it }, "poles" to 4)
         val result = match("mpn" to "FL-179", "poles" to 4, "breaking_capacity_ka" to 25)
@@ -329,6 +341,13 @@ class MatchingDbTest(
         product("moulded case circuit breaker four pole", "XX99999", { it }, "poles" to 4)
         val right = product("NSX", "C25B3TM250", { it }, "poles" to 4)
         assertThat(match("poles" to 4, description = "moulded case circuit breaker four pole C25B3TM25").product?.id).isEqualTo(right.id)
+    }
+
+    @Test
+    fun `a model named in the line outweighs a rival that shares more of its numbers`() {
+        product("NZM compact breaker", "NZMB1-4", { it }, "poles" to 4, "rated_current_a" to 100, "breaking_capacity_ka" to 25)
+        val right = product("NSX100F moulded case breaker", "C10F4TM", { it }, "poles" to 4, "rated_current_a" to 100, "breaking_capacity_ka" to 36)
+        assertThat(match("poles" to 4, "breaking_capacity_ka" to 25, description = "NSX100F MCCB, 4 poles, 80 A, 25 kA").product?.id).isEqualTo(right.id)
     }
 
     @Test

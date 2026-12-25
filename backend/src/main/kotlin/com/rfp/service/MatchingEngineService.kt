@@ -57,6 +57,7 @@ open class MatchingEngineService(
     private val classRepo: ProductClassRepository,
     private val ruleEngine: RuleEngine,
     private val aliases: MatchAliasService,
+    private val weights: ConfidenceProperties,
     private val llmService: LlmService,
 ) {
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
@@ -137,6 +138,12 @@ open class MatchingEngineService(
             alternatives = (peers.drop(1) + outcome.alternatives.filter { it.productId !in ids }).take(MAX_ALTERNATIVES),
             explanation = order.reasons[best.productId],
             rerankFailed = order.failed,
+            rerank = when {
+                order.abstained -> 0.0
+                order.failed -> null
+                order.order.first() == outcome.peers.first().productId -> 1.0
+                else -> DISAGREED
+            },
         )
     }
 
@@ -158,6 +165,9 @@ open class MatchingEngineService(
         val rerankFailed: Boolean = false,
         val rules: LineRules? = null,
         val preferred: List<Long> = emptyList(),
+        val classConfidence: Double? = null,
+        val margin: Double? = null,
+        val rerank: Double? = null,
     )
 
     private fun outcomeFor(line: TenderLine, everything: Scope, taught: Taught): Outcome {
@@ -174,7 +184,7 @@ open class MatchingEngineService(
             productIds = if (classes.classIds.isEmpty()) retriever.search(everything.tenantId, everything.supplierIds, text) else null)
         val byId = classRepo.findAllById(classes.classIds).associateBy { it.id }
         val rules = taught.rules.forLine(text, CorrectionService.description(line), attributes, classes.classIds.mapNotNull(byId::get))
-        val outcome = choose(line, scope, requirementsOf(line, classes.classIds), rules).copy(rules = rules)
+        val outcome = choose(line, scope, requirementsOf(line, classes.classIds), rules).copy(rules = rules, classConfidence = classes.confidence)
         // Without a class nobody has checked that this is even the right kind of thing, so it is not called matched.
         return if (classes.certain) outcome
         // And with nothing to check either, the nearest text is a suggestion and not an answer.
@@ -206,9 +216,10 @@ open class MatchingEngineService(
             brand != null && !filter.carries(scope, brand.value.txt) ->
                 Outcome(null, NOT_FOUND, MatchReason.BRAND_NOT_CARRIED, nearest(pool, requirements), requirements + informational)
             else -> {
+                var margin = 0.0
                 val rung = RelaxationLadder.climb(pool, requirements)
                 val preferred = rules.preferred(rung.map { it.productId })
-                val chosen = retriever.order(scope.tenantId, searchText(line), rung, preferred)
+                val chosen = retriever.order(scope.tenantId, searchText(line), rung, preferred).also { margin = it.margin }.order
                 val best = chosen.firstOrNull() ?: return Outcome(null, NOT_FOUND, MatchReason.NO_COMPLIANT_PRODUCT, nearest(pool, requirements), requirements + informational)
                 val others = (chosen.drop(1) + nearest(pool, requirements).filter { c -> chosen.none { it.productId == c.productId } }).take(MAX_ALTERNATIVES)
                 val reason = when {
@@ -216,7 +227,7 @@ open class MatchingEngineService(
                     requirements.isEmpty() -> MatchReason.NOTHING_TO_CHECK
                     else -> null
                 }
-                Outcome(best, if (reason == null) MATCHED else PARTIAL, reason, others, requirements + informational, peers = chosen, preferred = preferred)
+                Outcome(best, if (reason == null) MATCHED else PARTIAL, reason, others, requirements + informational, peers = chosen, preferred = preferred, margin = margin)
             }
         }
     }
@@ -265,6 +276,13 @@ open class MatchingEngineService(
         outcome.best?.let { outcome.rules?.chose(it.productId) }
         val accessories = outcome.best?.let { outcome.rules?.accessories(it.productId, line.tenantId, supplierIds) }.orEmpty()
 
+        val signals = best?.let {
+            ConfidenceSignals(it.score / 100.0, outcome.classConfidence, outcome.margin, outcome.rerank,
+                taught = 1.0.takeIf { outcome.named != null || outcome.best.productId in outcome.preferred })
+        }
+        val confidence = signals?.let { MatchConfidence.of(it, weights) } ?: 0.0
+        val route = MatchConfidence.route(best != null, outcome.status == MATCHED, best?.lineVerdict, confidence, complete = accessories.none { it.productId == null }, weights)
+
         // Upsert: one result per line, so a repeated match replaces the row instead of adding one.
         matchResultRepo.save(MatchResult(
             id = matchResultRepo.findByLineId(line.id)?.id ?: 0L,
@@ -282,6 +300,9 @@ open class MatchingEngineService(
             engineVersion = best?.engineVersion,
             rulesApplied = mapper.writeValueAsString(outcome.rules?.log.orEmpty()),
             accessories = mapper.writeValueAsString(accessories),
+            confidence = signals?.let { confidence.toFloat() },
+            confidenceSignals = signals?.let(mapper::writeValueAsString),
+            route = route.code,
             alternatives = mapper.writeValueAsString(outcome.alternatives.mapNotNull { alt ->
                 val product = products[alt.productId] ?: return@mapNotNull null
                 val price = prices[alt.productId]
@@ -309,6 +330,8 @@ open class MatchingEngineService(
         const val PARTIAL = "partial"
         const val NOT_FOUND = "not_found"
         const val MAX_ALTERNATIVES = 5
+        /** The model put another product first than the words did: usable, and less sure than agreement. */
+        const val DISAGREED = 0.5
         /** The first two are on the card already; the others are long and say nothing about fit. No price is stored here. */
         val NOT_ON_CARDS = setOf("brand", "mpn", "item_no", "description", "manualLink", "price", "currency")
     }

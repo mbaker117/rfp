@@ -21,6 +21,12 @@ data class MatchDecision(
     val productId: Long? = null,
     val userId: Long?,
     val decidedAt: Instant = Instant.now(),
+    /** What the system said at that moment (V31). */
+    val suggestedProductId: Long? = null,
+    val confidence: Float? = null,
+    val route: String? = null,
+    /** Changed because the suggestion was wrong; not over price or availability. */
+    val overturned: Boolean = false,
 )
 
 /** A phrase that means one product or one class (§6.8). */

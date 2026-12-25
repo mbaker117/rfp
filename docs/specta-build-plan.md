@@ -286,7 +286,7 @@ Exit: verdict accuracy on labeled attributes; a correction demonstrably changes 
 | # | Deliverable | Spec | Status |
 |---|---|---|---|
 | P4.1 | §6.8 correction capture: "Remember this?", `learn_scope`, reason codes, alias/rule derivation, conflict check | §6.8 | **DONE** — `CorrectionService` (V30). A synonym taught in one tender changes the result in another user's next one (`MatchingDbTest`). The offline ranking step waits for about 500 corrections |
-| P4.2 | M5 confidence (weighted signals) + calibration + `auto_suggested`/`needs_review`/`NOT_FOUND` routing | §6.7 | MISSING — one integer: share of attrs compliant |
+| P4.2 | M5 confidence (weighted signals) + calibration + `auto_suggested`/`needs_review`/`NOT_FOUND` routing | §6.7 | **DONE**, calibrated on synthetic lines only — `MatchConfidence` (V31). At the bar of 0.75, 42 of 75 synthetic lines are suggested without a question, all 42 with the very product meant; below 0.7 it is 8 of 24. `/admin/match-quality` recalibrates on real decisions, and needs about 150 |
 | P4.3 | Line-level verdict with fail-safe aggregation; `safety_critical`, `required_for_compliance` | §6.5 | **DONE** — `ComplianceChecker` (V28), used by the matcher, the proposal search and overrides alike. All 1,650 verdicts of the matching harness are as labelled. Nothing in the UI sets `required_for_compliance` |
 | P4.4 | `range_contains` and `superset` match ops | §3, §6.5 | **DONE** in the filter (V25); no class uses `superset` yet, and nothing in the UI sets it |
 | P4.5 | §6.6 rules engine: predicate DSL, exclude/require/prefer/bundle, scoping, priority, kill switch, audit | §6.6 | **DONE** — `RuleEngine` (V29), admin API `/admin/match-rules` |

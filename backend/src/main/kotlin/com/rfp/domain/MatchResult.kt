@@ -42,7 +42,13 @@ data class MatchResult(
     val rulesApplied: String = "[]",
     /** JSON list of Accessory. */
     @JdbcTypeCode(SqlTypes.JSON)
-    val accessories: String = "[]"
+    val accessories: String = "[]",
+    /** 0 to 1, made of [confidenceSignals] (§6.7). */
+    val confidence: Float? = null,
+    @JdbcTypeCode(SqlTypes.JSON)
+    val confidenceSignals: String? = null,
+    /** `auto_suggested`, `needs_review` or `not_found`; read it through Route.effective. */
+    val route: String? = null
 ) {
     override fun equals(other: Any?) = other is MatchResult && id == other.id && (id != 0L || this === other)
     override fun hashCode() = id.hashCode()

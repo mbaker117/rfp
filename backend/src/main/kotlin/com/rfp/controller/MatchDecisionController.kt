@@ -18,18 +18,22 @@ fun Authentication.isAdmin(): Boolean = authorities.any { it.authority == "ROLE_
 
 /** What the tender's owner decides about a line's product. */
 @RestController
-@RequestMapping("/rfp/{id}/lines/{lineId}/decision")
+@RequestMapping("/rfp/{id}")
 class MatchDecisionController(private val tenderRepo: TenderRepository, private val corrections: CorrectionService) {
 
-    @PutMapping
+    @PutMapping("/lines/{lineId}/decision")
     fun decide(@PathVariable id: Long, @PathVariable lineId: Long, @RequestBody request: DecisionRequest, auth: Authentication): DecisionResult =
         corrections.decide(tenderRepo.ownedBy(id, auth), lineId, request, auth.userId(), auth.isAdmin())
 
-    @DeleteMapping
+    @DeleteMapping("/lines/{lineId}/decision")
     fun undo(@PathVariable id: Long, @PathVariable lineId: Long, auth: Authentication): ResponseEntity<Void> {
         corrections.undo(tenderRepo.ownedBy(id, auth), lineId, auth.userId())
         return ResponseEntity.noContent().build()
     }
+
+    @PostMapping("/decisions/accept")
+    fun acceptSuggested(@PathVariable id: Long, @RequestBody request: AcceptRequest, auth: Authentication): Map<String, Int> =
+        mapOf("accepted" to corrections.acceptSuggested(tenderRepo.ownedBy(id, auth), request.lineIds.toSet(), auth.userId()))
 
     @ExceptionHandler(ReviewConflictException::class)
     fun conflict(e: ReviewConflictException): ResponseEntity<Map<String, String?>> = ResponseEntity.status(409).body(mapOf("error" to e.message))

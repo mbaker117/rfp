@@ -30,6 +30,7 @@ import org.springframework.test.web.servlet.result.MockMvcResultMatchers.*
 import java.util.Optional
 
 @WebMvcTest(RfpController::class)
+@org.springframework.context.annotation.Import(com.rfp.service.catalog.CatalogAge::class)
 class RfpControllerTest {
 
     @Autowired lateinit var mvc: MockMvc

@@ -24,7 +24,7 @@ object ComplianceMatrix {
     /** The same rows for a company's own template. */
     internal fun values(d: Dossier, w: Wording): List<Map<String, Any?>> = d.lines.flatMap { line ->
         entries(line, w).map { e ->
-            mapOf("item" to line.lineNo, "description" to line.description, "product" to w.outcome(line), "requirement" to e.label, "required" to e.required, "offered" to e.offered,
+            mapOf("item" to line.lineNo, "description" to line.description, "product" to w.offered(line), "requirement" to e.label, "required" to e.required, "offered" to e.offered,
                 "verdict" to e.verdictText, "remark" to e.remark, "source" to e.source)
         }
     }
@@ -43,7 +43,7 @@ object ComplianceMatrix {
                 entries(line, w).forEach { e ->
                     val row = sheet.createRow(++r)
                     // Item and product are repeated on every row, or a filter on "Deviation" would lose them.
-                    listOf(line.lineNo, line.description, w.outcome(line), e.label, e.required, e.offered, e.verdictText, e.remark, e.source).forEachIndexed { i, text ->
+                    listOf(line.lineNo, line.description, w.offered(line), e.label, e.required, e.offered, e.verdictText, e.remark, e.source).forEachIndexed { i, text ->
                         row.createCell(i).apply { setCellValue(text.take(QuoteWorkbook.MAX_CELL)); cellStyle = if (i == 6) styles.verdict(e.verdict) else styles.text }
                     }
                 }
@@ -86,7 +86,7 @@ object ComplianceMatrix {
                     cell(this, 0, line.lineNo, word, bold = true, fill = GROUP)
                     cell(this, 1, line.description, word, bold = true, fill = GROUP)
                     cell(this, 4, w.verdict(line.verdict), word, bold = true, fill = fill(line.verdict) ?: GROUP)
-                    cell(this, 5, w.outcome(line), word, bold = true, fill = GROUP)
+                    cell(this, 5, w.offered(line), word, bold = true, fill = GROUP)
                     span(this, 1, 3)
                 }
                 entries(line, w).forEach { e ->

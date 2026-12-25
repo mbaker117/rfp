@@ -55,6 +55,11 @@ class Wording(language: String, digits: String) {
         Outcome.NOT_FOUND -> get("not_found")
     }
 
+    /** The product, with a word about how old our knowledge of it is when that matters. */
+    fun offered(line: DossierLine): String = listOfNotNull(outcome(line), stale(line)).joinToString("\n")
+
+    fun stale(line: DossierLine): String? = line.product?.catalogChecked?.let { get("catalog_checked").replace("{date}", date(it)) }
+
     fun place(p: SourcePlace?): String = if (p == null) "" else listOfNotNull(
         p.file, p.page?.let { "${get("page_short")} ${number(it)}" }, p.sheet, p.cell ?: p.row?.takeIf { p.page == null }?.let { "${get("row")} ${number(it)}" },
         p.block?.let { "${get("block")} ${number(it)}" },
@@ -130,6 +135,7 @@ class Wording(language: String, digits: String) {
             "flag.undecided" to ("Product not confirmed by a person" to "المنتج لم يؤكده شخص"),
             "flag.withdrawn" to ("Product no longer offered" to "المنتج لم يعد معروضًا"),
             "flag.safety" to ("Safety-related deviation" to "انحراف متعلق بالسلامة"),
+            "catalog_checked" to ("The supplier's catalog was last checked on {date}" to "آخر تحقق من كتالوج المورّد كان بتاريخ {date}"),
             "flag.untraced" to ("A value has no source on file" to "توجد قيمة بلا مصدر محفوظ"),
             "requirement" to ("Requirement" to "المتطلب"),
             "required" to ("Required" to "المطلوب"),

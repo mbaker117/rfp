@@ -1,6 +1,7 @@
 package com.rfp.service.documents
 
 import com.fasterxml.jackson.annotation.JsonIgnore
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.SerializationFeature
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule
@@ -32,7 +33,10 @@ data class DossierResult(
     @get:JsonIgnore val untraced: Boolean get() = offered != null && source == null
 }
 
-data class DossierProduct(val id: Long, val mpn: String?, val name: String, val make: String, val supplier: String, val withdrawn: Boolean)
+data class DossierProduct(val id: Long, val mpn: String?, val name: String, val make: String, val supplier: String, val withdrawn: Boolean,
+    /** When the supplier's catalog was last checked, stated only when that is too long ago (§6.5). */
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val catalogChecked: LocalDate? = null,
+)
 
 /** [name] and [mpn] only: which of these to offer is for a person, and a price is never shown here. */
 data class DossierAlternate(val name: String, val mpn: String?, val verdict: Answer?)

@@ -107,7 +107,7 @@ class CatalogPublisher {
                     unchanged++
                     // The same value read again, this time with the cell it came from. The value did not change, so
                     // there is no diff and no version bump, but a reviewer can now see where it is printed.
-                    if (hasBox(candidate) && !hasBox(outcome.existing)) {
+                    if (hasBox(candidate) && !hasBox(outcome.existing) || candidate.sourceAnchor != null && outcome.existing.sourceAnchor == null) {
                         toWrite += outcome.existing.copy(
                             sourceDocumentId = candidate.sourceDocumentId,
                             sourceAnchor = candidate.sourceAnchor,

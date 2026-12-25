@@ -61,6 +61,8 @@ export interface MatchResultItem {
   decision?: { outcome: 'product' | 'not_found' | 'no_bid'; productId: number | null; name: string | null; mpn: string | null; decidedAt: string } | null;
   /** The verdict on the product as a whole; null when there is none. */
   lineVerdict?: Verdict | null;
+  /** Set when nobody has checked the supplier's catalog for too long. */
+  stalenessNote?: string | null;
   description: string;
   qty: number | null;
   matchType: 'exact' | 'spec' | null;
@@ -395,7 +397,20 @@ export interface ReviewItem {
   /** False when no source crop can be rendered; the panel says so rather than showing a blank box. */
   hasCrop: boolean;
   createdAt: string;
+  /** Nothing has been written yet: the decision is what changes the catalog. */
+  staged?: boolean;
+  /** What a new edition says about a product the catalog does not have. */
+  specs?: Record<string, string | number | boolean> | null;
 }
+
+/** A new edition whose differences wait; `changed` leaves prices out. */
+export interface CatalogEdition {
+  id: number; supplier: string; file: string | null; uploadedAt: string | null; complete: boolean;
+  new: number; changed: number; prices: number; missing: number; conflicts: number;
+}
+export type EditionGroup = 'ALL' | 'NEW' | 'PRICES' | 'MISSING';
+export interface CatalogAge { supplierId: number; supplier: string; checkedAt: string | null; refreshDays: number; due: boolean; old: boolean }
+export interface RefreshOverview { editions: CatalogEdition[]; suppliers: CatalogAge[] }
 
 export interface ReviewQueue {
   items: ReviewItem[];

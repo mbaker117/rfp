@@ -59,6 +59,20 @@ class DocumentRenderingTest {
     }
 
     @Test
+    fun `an old catalog is mentioned wherever its product is, and nowhere else`() {
+        fun old(line: DossierLine) = line.copy(product = line.product!!.copy(catalogChecked = java.time.LocalDate.of(2026, 8, 3)))
+        val d = Dossiers.dossier(lines = listOf(old(Dossiers.good), Dossiers.deviating))
+        val note = "The supplier's catalog was last checked on 03/08/2026"
+        assertThat(rows(QuoteWorkbook.render(d, Dossiers.issue(d)), "Item").take(2).map { it["Flags"] }).containsExactly(note, "Safety-related deviation")
+        assertThat(rows(ComplianceMatrix.xlsx(d, Dossiers.issue(d)), "Item").map { note in it.getValue("Offered product") }).containsExactly(true, true, false, false)
+        assertThat(words(ComplianceMatrix.docx(d, Dossiers.issue(d))).count { note in it }).isEqualTo(1)
+        assertThat(SubmittalPack.gapRows(d, Wording("en", "latin")).filter { it.second == note }.map { it.first.lineNo }).containsExactly("1.1")
+        assertThat(d.blockers()).describedAs("it is said, and stops nothing").isEmpty()
+        assertThat(Dossier.parse(d.toJson())).isEqualTo(d)
+        assertThat(Dossiers.dossier().toJson()).describedAs("a fresh catalog leaves earlier revisions as they were").doesNotContain("catalogChecked")
+    }
+
+    @Test
     fun `the matrix has a row for every requirement and at least one for every line`() {
         val d = Dossiers.dossier()
         val matrix = rows(ComplianceMatrix.xlsx(d, Dossiers.issue(d)), "Item")

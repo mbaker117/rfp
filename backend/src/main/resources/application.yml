@@ -108,6 +108,7 @@ rfp:
     chunk-chars: 12000   # text per LLM extraction call; small enough that one response holds every product in it
     max-chunks: 150      # cost cap per upload (~450-600 PDF pages); the rest of a larger document is skipped and logged
     parallelism: 4       # concurrent LLM calls per upload
+    stale-after-days: 90 # a catalog nobody has checked for longer is mentioned in verdicts and documents (§6.5)
   crawler:
     # Off. Crawling supplier websites to discover products is a non-goal of the build spec (§11), and the
     # product decision of 2026-12-24 was to stop using it without removing it: the code stays in the tree,

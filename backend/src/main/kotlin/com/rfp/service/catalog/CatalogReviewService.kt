@@ -12,6 +12,7 @@ import org.springframework.data.domain.PageRequest
 import org.springframework.data.domain.Sort
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import java.math.BigDecimal
 import java.time.Instant
 import java.util.UUID
 
@@ -34,6 +35,7 @@ open class CatalogReviewService(
     private val diffRepo: CatalogDiffRepository,
     private val attributeRepo: ProductAttributeRepository,
     private val attrDefRepo: AttributeDefRepository,
+    private val refresh: CatalogRefreshService? = null,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -67,6 +69,7 @@ open class CatalogReviewService(
     @Transactional
     open fun accept(diffId: Long, reviewer: UUID): CatalogDiff {
         val diff = diffRepo.findById(diffId).orElseThrow { IllegalArgumentException("No diff $diffId") }
+        if (diff.staged) return refresh!!.accept(diffId, reviewer)
         require(diff.resolution == CatalogDiff.Resolution.PENDING) {
             "Diff $diffId is already ${diff.resolution}; resolving it twice would hide who decided what"
         }
@@ -93,6 +96,7 @@ open class CatalogReviewService(
     @Transactional
     open fun reject(diffId: Long, reviewer: UUID): CatalogDiff {
         val diff = diffRepo.findById(diffId).orElseThrow { IllegalArgumentException("No diff $diffId") }
+        if (diff.staged) return refresh!!.reject(diffId, reviewer)
         require(diff.resolution == CatalogDiff.Resolution.PENDING) {
             "Diff $diffId is already ${diff.resolution}; resolving it twice would hide who decided what"
         }
@@ -119,6 +123,7 @@ open class CatalogReviewService(
     @Transactional
     open fun fix(diffId: Long, correctedValue: String, reviewer: UUID): CatalogDiff {
         val diff = diffRepo.findById(diffId).orElseThrow { IllegalArgumentException("No diff $diffId") }
+        if (diff.staged) return refresh!!.fix(diffId, correctedValue, reviewer)
         require(diff.resolution == CatalogDiff.Resolution.PENDING) { "Diff $diffId is already ${diff.resolution}" }
         val productId = requireNotNull(diff.productId) { "Diff $diffId has no product to correct" }
         val field = requireNotNull(diff.field) { "Diff $diffId names no field to correct" }
@@ -183,25 +188,12 @@ open class CatalogReviewService(
 
     /** [target] holding [value], which is typed by a reviewer or printed by [ProductAttribute.display]. */
     private fun withValue(target: ProductAttribute, value: String): ProductAttribute {
-        val blank = target.copy(valueNum = null, valueNumHi = null, valueText = value, valueBool = null, valueCanonical = null)
-        val bare = target.unit?.let { value.removeSuffix(it).trim() } ?: value
-        if (target.valueBool != null) {
-            val bool = when (value.lowercase()) { "yes", "true" -> true; "no", "false" -> false; else -> null }
-            if (bool != null) return blank.copy(valueText = null, valueBool = bool)
-        }
-        // Strictly numeric only. `ValueNormalizer.number` *extracts* a number from text, which is right when
-        // reading "36 kA" off a page and wrong here: a reviewer typing "IP54" would have 54 stored as the value,
-        // which is a different claim about a different property.
-        if (WHOLLY_NUMERIC.matches(bare)) {
-            ValueNormalizer.number(bare)?.let { return blank.copy(valueText = null, valueNum = it, valueCanonical = it) }
-        }
-        return blank
+        val typed = AttributeValues.typed(value, target.unit, target.valueBool != null)
+        val number = typed as? BigDecimal
+        return target.copy(valueNum = number, valueNumHi = null, valueText = value.takeIf { typed is String }, valueBool = typed as? Boolean, valueCanonical = number)
     }
 
     private companion object {
-        /** Only a value that is entirely a number is stored as one; see applyAsHuman. */
-        val WHOLLY_NUMERIC = Regex("""-?[0-9\u0660-\u0669\u06F0-\u06F9]+([.,\u066B][0-9\u0660-\u0669\u06F0-\u06F9]+)?""")
-
         /** A page a reviewer can actually work through; a thousand rows at once is a list nobody reads. */
         const val MAX_PAGE = 200
     }

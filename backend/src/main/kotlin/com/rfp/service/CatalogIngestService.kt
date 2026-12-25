@@ -7,8 +7,11 @@ import com.rfp.domain.*
 import com.rfp.dto.*
 import com.rfp.repository.*
 import com.rfp.service.catalog.CatalogAnchorService
+import com.rfp.service.catalog.CatalogRefreshService
 import com.rfp.service.catalog.ClassMatcher
 import com.rfp.service.catalog.DocumentStore
+import com.rfp.service.catalog.EditionProduct
+import com.rfp.service.catalog.ProductFinder
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.scheduling.annotation.Async
@@ -41,7 +44,9 @@ open class CatalogIngestService(
     private val documentStore: DocumentStore? = null,
     private val anchorService: CatalogAnchorService? = null,
     private val classMatcher: ClassMatcher? = null,
+    private val refresh: CatalogRefreshService? = null,
 ) {
+    private val finder = ProductFinder(productRepo)
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
 
     @Async("taskExecutor")
@@ -59,7 +64,7 @@ open class CatalogIngestService(
             // Reload so the step log and product count written during the run are kept.
             val latest = ingestRepo.findById(ingest.id).orElse(ingest)
             ingestRepo.save(latest.copy(status = "FAILED", errorMsg = e.message, finishedAt = Instant.now()))
-            supplierRepo.save(supplier.copy(scrapeStatus = "FAILED"))
+            supplierRepo.save(supplierRepo.findById(supplierId).orElse(supplier).copy(scrapeStatus = "FAILED"))
         }
     }
 
@@ -94,6 +99,9 @@ open class CatalogIngestService(
 
         log("Document: ${rawText.length} chars in ${chunks.size} chunk(s)" +
             if (capped) "; processing the first ${toProcess.size} only (capped by rfp.catalog.max-chunks, the rest of the document is skipped)" else "")
+
+        // Later editions change nothing by themselves: they are compared, and a person decides (§4.3).
+        val edition = mutableListOf<EditionProduct>().takeIf { refresh?.stages(supplier) == true }
 
         val seenIds = mutableSetOf<Long>()
         val touchedClassIds = mutableSetOf<Long>()
@@ -132,14 +140,18 @@ open class CatalogIngestService(
                     }
                     consecutiveFailures = 0
                     if (outcome.stillTruncated) incompleteChunks++
-                    val savedIds = saveProducts(outcome.products, supplier, source, seenIds, touchedClassIds, createdIds)
-                    savedIds.forEach { pagesByProduct.putIfAbsent(it, toProcess[i].pages) }
+                    if (edition != null) {
+                        outcome.products.forEach { p ->
+                            val (productClass, confidence, specs) = understand(p, outcome.products, supplier.id)
+                            edition += EditionProduct(findExisting(p, supplier.id), productClass, confidence, p.name, p.mpn, specs, p.price, p.currency, toProcess[i].pages.takeIf { pdf != null })
+                        }
+                    } else saveProducts(outcome.products, supplier, source, seenIds, touchedClassIds, createdIds).forEach { pagesByProduct.putIfAbsent(it, toProcess[i].pages) }
                     log("$label: ${outcome.products.size} product(s)" + when {
                         outcome.fromCache -> " (from cache)"
                         outcome.stillTruncated -> " (WARNING: some rows may be missing, the answer was still cut off after ${outcome.calls} calls)"
                         outcome.calls > 1 -> " (answer hit the output limit; continued in ${outcome.calls} calls)"
                         else -> ""
-                    }, seenIds.size)
+                    }, edition?.size ?: seenIds.size)
                 }
             }
         } finally {
@@ -147,7 +159,20 @@ open class CatalogIngestService(
         }
         if (failedChunks == toProcess.size) throw LlmException("All ${toProcess.size} chunk(s) failed")
 
-        if (!capped && failedChunks == 0 && incompleteChunks == 0) {
+        val complete = !capped && failedChunks == 0 && incompleteChunks == 0
+        if (edition != null) {
+            current = ingestRepo.save(current.copy(staged = true, complete = complete, itemsFound = edition.size))
+            val staged = refresh!!.stage(current, edition, complete)
+            if (!complete) log("The document was only partially read, so products missing from it are not reported")
+            log(if (staged.counts.isEmpty()) "Compared with the current catalog: nothing changed" else "Compared with the current catalog: " +
+                CatalogDiff.Change.entries.mapNotNull { c -> staged.counts[c]?.let { "$it ${WORDS.getValue(c)}" } }.joinToString(", ") +
+                ". An administrator has to confirm these; nothing has changed yet")
+            if (staged.known > 0) log("${staged.known} difference(s) were turned down before and are not asked again")
+            finish(current, edition.size, complete && staged.current)
+            return
+        }
+
+        if (complete) {
             // Mark ingest-sourced products not seen in this run as stale.
             // Exclude crawler-discovered products (canonicalSourceUrl != null) to prevent
             // a PDF upload from staling products that were found by the adaptive crawler.
@@ -172,9 +197,7 @@ open class CatalogIngestService(
         }
 
         log("Finished: ${seenIds.size} product(s) from ${toProcess.size - failedChunks}/${toProcess.size} chunk(s)", seenIds.size)
-        current = ingestRepo.save(current.copy(status = "DONE", itemsFound = seenIds.size, finishedAt = Instant.now()))
-        // Mark the supplier as freshly scraped so CatalogRefreshJob picks up the right cutoff
-        supplierRepo.save(ingest.supplier.copy(scrapeStatus = "DONE", lastScrapedAt = Instant.now()))
+        current = finish(current.copy(complete = complete), seenIds.size, complete)
 
         // Last, with the run already DONE: reading table cells takes minutes per dozen pages, and the catalog is
         // usable without it. A failure here costs evidence, not products, so it never fails the import.
@@ -186,6 +209,16 @@ open class CatalogIngestService(
                 log("Source anchors were not written: ${e.message}")
             }
         }
+    }
+
+    /** [upToDate]: the live catalog now is what this document says. */
+    private fun finish(ingest: CatalogIngest, items: Int, upToDate: Boolean): CatalogIngest {
+        val done = ingestRepo.save(ingest.copy(status = "DONE", itemsFound = items, finishedAt = Instant.now()))
+        // Read again when somebody may have changed it during the minutes this took.
+        val supplier = if (refresh == null) ingest.supplier else supplierRepo.findById(ingest.supplier.id).orElse(ingest.supplier)
+        // lastScrapedAt is what CatalogRefreshJob takes its cutoff from.
+        supplierRepo.save(supplier.copy(scrapeStatus = "DONE", lastScrapedAt = Instant.now(), catalogAsOf = if (upToDate) ingest.startedAt ?: Instant.now() else supplier.catalogAsOf))
+        return done
     }
 
     private data class ChunkOutcome(
@@ -257,26 +290,14 @@ open class CatalogIngestService(
     private fun isFatal(e: Throwable): Boolean =
         e is LlmException && e.message?.let { FATAL_LLM_ERROR.containsMatchIn(it) } == true
 
-    /**
-     * Matches an extracted product to an existing row: supplier item number, then part number (only a row with no
-     * conflicting item number), and by name only when the product has neither identifier. Catalog names are generic
-     * ("Capacitor-Start AC Motor 1/2 HP 56C"), so a name match for an identified product would merge different items.
-     */
-    private fun findExisting(p: ParsedProduct, supplierId: Long): Product? {
-        val itemNo = p.attributes["item_no"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
-        val mpn = p.mpn?.trim()?.takeIf { it.isNotEmpty() }
-        itemNo?.let { productRepo.findAllBySupplierIdAndItemNo(supplierId, it).firstOrNull()?.let { found -> return found } }
-        if (mpn != null) {
-            return productRepo.findAllBySupplierIdAndMpnIgnoreCase(supplierId, mpn)
-                .firstOrNull { row -> itemNo == null || storedItemNo(row).let { it == null || it.equals(itemNo, ignoreCase = true) } }
-        }
-        if (itemNo != null) return null
-        return productRepo.findAllBySupplierIdAndNameIgnoreCase(supplierId, p.name).firstOrNull()
-    }
+    private fun findExisting(p: ParsedProduct, supplierId: Long): Product? = finder.find(supplierId, p.attributes["item_no"]?.toString(), p.mpn, p.name)
 
-    private fun storedItemNo(product: Product): String? =
-        product.attributes?.let { runCatching { mapper.readTree(it).path("item_no").asText(null) }.getOrNull() }
-            ?.takeIf { it.isNotBlank() }
+    /** The class and the specs of an extracted product, in the catalog's own names and units. */
+    private fun understand(p: ParsedProduct, all: List<ParsedProduct>, supplierId: Long): Triple<ProductClass, Float?, Map<String, Any>> {
+        val (productClass, confidence) = resolveOrCreateClass(supplierId, p.className, all.filter { it.className == p.className })
+        val specs = schemaService?.canonicalize(productClass.id, p.attributes) ?: p.attributes
+        return Triple(productClass, confidence, unitService.normalizeAttributes(specs, attrDefRepo.findByProductClassId(productClass.id)))
+    }
 
     private fun saveProducts(
         parsed: List<ParsedProduct>, supplier: Supplier, source: String,
@@ -284,12 +305,8 @@ open class CatalogIngestService(
         createdIds: MutableSet<Long> = mutableSetOf()
     ): List<Long> =
         parsed.map { p ->
-            val (productClass, classConfidence) = resolveOrCreateClass(supplier.id, p.className, parsed.filter { it.className == p.className })
+            val (productClass, classConfidence, normalizedAttrs) = understand(p, parsed, supplier.id)
             touchedClassIds += productClass.id
-
-            val defs = attrDefRepo.findByProductClassId(productClass.id)
-            val canonicalAttrs = schemaService?.canonicalize(productClass.id, p.attributes) ?: p.attributes
-            val normalizedAttrs = unitService.normalizeAttributes(canonicalAttrs, defs)
             val attrsJson = mapper.writeValueAsString(normalizedAttrs)
 
             val existing = findExisting(p, supplier.id)
@@ -363,6 +380,8 @@ open class CatalogIngestService(
     private companion object {
         const val MAX_CONSECUTIVE_FAILURES = 3
         const val MAX_CALLS_PER_CHUNK = 8
+        val WORDS = mapOf(CatalogDiff.Change.NEW to "new product(s)", CatalogDiff.Change.FIELD_CHANGED to "changed value(s)",
+            CatalogDiff.Change.DISAPPEARED to "product(s) no longer listed", CatalogDiff.Change.CONFLICT_WITH_VERIFIED to "conflict(s) with checked values")
         val FATAL_LLM_ERROR = Regex("""LLM API error (400|401|403)\b""")
     }
 }

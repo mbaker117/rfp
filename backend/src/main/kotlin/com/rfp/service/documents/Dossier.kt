@@ -12,7 +12,7 @@ import java.security.MessageDigest
 import java.time.LocalDate
 
 /** Raise it when the same dossier would give other files. */
-const val DOCUMENTS_VERSION = "docs-1"
+const val DOCUMENTS_VERSION = "docs-2"
 
 /** A place in a file somebody can open and look at. */
 data class SourcePlace(
@@ -40,6 +40,9 @@ data class DossierAlternate(val name: String, val mpn: String?, val verdict: Ans
 /** Something that has to be ordered with the product; [offered] by one of the tender's suppliers or not. */
 data class DossierAccessory(val mpn: String, val offered: Boolean)
 
+/** Pages of a file that show the product: its data sheet, or the catalog page it is on. */
+data class CutSheet(val documentId: Long, val file: String, val fileHash: String, val from: Int, val to: Int, /** `datasheet` or `catalog_page`. */ val kind: String)
+
 enum class Outcome { PRODUCT, NOT_FOUND, NO_BID }
 
 data class DossierLine(
@@ -51,6 +54,7 @@ data class DossierLine(
     val decided: Boolean, val needsReview: Boolean,
     val alternates: List<DossierAlternate> = emptyList(),
     val accessories: List<DossierAccessory> = emptyList(),
+    val sheets: List<CutSheet> = emptyList(),
 )
 
 data class DossierProject(

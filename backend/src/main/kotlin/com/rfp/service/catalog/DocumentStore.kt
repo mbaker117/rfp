@@ -96,7 +96,7 @@ open class DocumentStore(
      */
     open fun removeIfUnused(documentId: Long) {
         val document = documentRepo.findById(documentId).orElse(null) ?: return
-        if (document.kind !in setOf(Document.Kind.TENDER, Document.Kind.OUTPUT) || documentRepo.countReferences(documentId) > 0) return
+        if (document.kind !in setOf(Document.Kind.TENDER, Document.Kind.OUTPUT, Document.Kind.DATASHEET) || documentRepo.countReferences(documentId) > 0) return
         documentRepo.delete(document)
         Files.deleteIfExists(pathFor(document.fileHash))
     }

@@ -13,7 +13,8 @@ import java.time.LocalDate
 
 /** The files a revision consists of. */
 enum class DocumentKind(val file: String, val contentType: String) {
-    QUOTE("quote.xlsx", XLSX), MATRIX_XLSX("compliance-matrix.xlsx", XLSX), MATRIX_DOCX("compliance-matrix.docx", DOCX);
+    QUOTE("quote.xlsx", XLSX), MATRIX_XLSX("compliance-matrix.xlsx", XLSX), MATRIX_DOCX("compliance-matrix.docx", DOCX),
+    PACK("submittal-pack.pdf", "application/pdf"), TRAIL("source-trail.json", "application/json");
 
     val code: String get() = name.lowercase()
 
@@ -24,13 +25,16 @@ private const val DOCX = "application/vnd.openxmlformats-officedocument.wordproc
 
 data class SetupBody(
     val projectName: String? = null, val projectRef: String? = null, val bidder: String? = null, val signatory: String? = null,
-    val language: String = "en", val digits: String = "latin",
+    val language: String = "en", val digits: String = "latin", val catalogPages: Boolean = false,
 )
 
 data class RevisionDto(val id: Long, val revision: Int, val draft: Boolean, val createdAt: Instant, val files: List<String>)
 
+/** An offered product and the pages that will show it. */
+data class SheetDto(val productId: Long, val lines: List<String>, val name: String, val mpn: String?, val sheets: List<CutSheet>)
+
 /** [upToDate]: the latest revision says what would be said now. */
-data class DocumentsDto(val setup: SetupBody, val blockers: List<Blocker>, val lineCount: Int, val revisions: List<RevisionDto>, val upToDate: Boolean)
+data class DocumentsDto(val setup: SetupBody, val blockers: List<Blocker>, val lineCount: Int, val products: List<SheetDto>, val revisions: List<RevisionDto>, val upToDate: Boolean)
 
 data class DocumentFile(val name: String, val contentType: String, val bytes: ByteArray)
 
@@ -43,6 +47,7 @@ open class DocumentService(
     private val fileRepo: DocumentRevisionFileRepository,
     private val tenderRepo: TenderRepository,
     private val store: DocumentStore,
+    private val sheetRepo: ProductDatasheetRepository,
     private val audit: AuditLog,
 ) {
     internal var clock: Clock = Clock.systemUTC()
@@ -54,7 +59,8 @@ open class DocumentService(
         val revisions = revisionRepo.findByTenderIdOrderByRevisionDesc(tender.id)
         val files = fileRepo.findByRevisionIdIn(revisions.map { it.id }).groupBy { it.revisionId }
         return DocumentsDto(
-            setup.run { SetupBody(projectName, projectRef, bidder, signatory, language, digits) }, dossier?.blockers().orEmpty(), dossier?.lines?.size ?: 0,
+            setup.run { SetupBody(projectName, projectRef, bidder, signatory, language, digits, catalogPages) }, dossier?.blockers().orEmpty(), dossier?.lines?.size ?: 0,
+            dossier?.lines.orEmpty().filter { it.product != null }.groupBy { it.product!!.id }.values.map { own -> own[0].run { SheetDto(product!!.id, own.map { it.lineNo }, product.name, product.mpn, sheets) } },
             revisions.map { dto(it, files[it.id].orEmpty()) },
             upToDate = dossier != null && revisions.firstOrNull()?.inputHash == dossier.hash(),
         )
@@ -65,7 +71,7 @@ open class DocumentService(
         require(body.language in setOf("en", "ar")) { "The documents can be in 'en' or 'ar'" }
         require(body.digits in setOf("latin", "arabic")) { "Digits can be 'latin' or 'arabic'" }
         fun clean(s: String?) = s?.trim()?.takeIf { it.isNotEmpty() }?.also { require(it.length <= MAX_TEXT && it.none(Char::isISOControl)) { "Use at most $MAX_TEXT characters on one line" } }
-        setupRepo.save(DocumentSetup(tender.id, tender.tenantId, clean(body.projectName), clean(body.projectRef), clean(body.bidder), clean(body.signatory), body.language, body.digits, clock.instant()))
+        setupRepo.save(DocumentSetup(tender.id, tender.tenantId, clean(body.projectName), clean(body.projectRef), clean(body.bidder), clean(body.signatory), body.language, body.digits, body.catalogPages, clock.instant()))
     }
 
     /** Makes the next revision, or returns the last one when nothing it says would change. */
@@ -102,25 +108,40 @@ open class DocumentService(
 
     /** The quote as of now, also for one proposal variant. It is a working paper, so it makes no revision. */
     @Transactional
-    open fun quote(tender: Tender, chosen: Map<Long, Long?>? = null): ByteArray {
+    open fun quote(tender: Tender, chosen: Map<Long, Long?>? = null): ByteArray = working(tender, chosen).let { (dossier, issue) -> QuoteWorkbook.render(dossier, issue) }
+
+    private fun working(tender: Tender, chosen: Map<Long, Long?>?): Snapshot {
         val dossier = assembler.assemble(tender, setup(tender), chosen)
         val last = revisionRepo.findByTenderIdOrderByRevisionDesc(tender.id).firstOrNull()?.revision ?: 0
-        return QuoteWorkbook.render(dossier, Issue(last, LocalDate.now(clock), dossier.blockers().isNotEmpty(), dossier.hash()))
+        return Snapshot(dossier, Issue(last, LocalDate.now(clock), dossier.blockers().isNotEmpty(), dossier.hash()))
     }
+
+    /** The products on offer now, for attaching data sheets. */
+    @Transactional
+    open fun offered(tender: Tender): List<DossierProduct> = assembler.assemble(tender, setup(tender)).lines.mapNotNull { it.product }.distinctBy { it.id }
+
+    /** What is offered and what is open, without data sheets. */
+    @Transactional
+    open fun report(tender: Tender, chosen: Map<Long, Long?>? = null): ByteArray = working(tender, chosen).let { (dossier, issue) -> SubmittalPack.report(dossier, issue) }
 
     /** Ids of the stored files, for a tender that is about to go. */
     @Transactional(readOnly = true)
-    open fun fileIds(tenderId: Long): List<Long> = fileRepo.findByRevisionIdIn(revisionRepo.findByTenderIdOrderByRevisionDesc(tenderId).map { it.id }).map { it.documentId }.distinct()
+    open fun fileIds(tenderId: Long): List<Long> = fileRepo.findByRevisionIdIn(revisionRepo.findByTenderIdOrderByRevisionDesc(tenderId).map { it.id }).map { it.documentId }.plus(sheetRepo.findByTenderId(tenderId).map { it.documentId }).distinct()
 
-    internal fun render(s: Snapshot): Map<DocumentKind, ByteArray> = linkedMapOf(
-        DocumentKind.QUOTE to QuoteWorkbook.render(s.dossier, s.issue),
-        DocumentKind.MATRIX_XLSX to ComplianceMatrix.xlsx(s.dossier, s.issue),
-        DocumentKind.MATRIX_DOCX to ComplianceMatrix.docx(s.dossier, s.issue),
-    )
+    internal fun render(s: Snapshot): Map<DocumentKind, ByteArray> {
+        val pack = SubmittalPack.render(s.dossier, s.issue, store::bytesOf)
+        return linkedMapOf(
+            DocumentKind.QUOTE to QuoteWorkbook.render(s.dossier, s.issue),
+            DocumentKind.MATRIX_XLSX to ComplianceMatrix.xlsx(s.dossier, s.issue),
+            DocumentKind.MATRIX_DOCX to ComplianceMatrix.docx(s.dossier, s.issue),
+            DocumentKind.PACK to pack.bytes,
+            DocumentKind.TRAIL to SourceTrail.json(s.dossier, s.issue, pack.sheetPages),
+        )
+    }
 
     /** What was saved, or a start: the bidder is the same company as last time. */
     private fun setup(tender: Tender): DocumentSetup = setupRepo.findById(tender.id).orElse(null)
-        ?: setupRepo.findLatestOf(tender.userId).let { DocumentSetup(tender.id, tender.tenantId, bidder = it?.bidder, signatory = it?.signatory, language = it?.language ?: "en", digits = it?.digits ?: "latin") }
+        ?: setupRepo.findLatestOf(tender.userId).let { DocumentSetup(tender.id, tender.tenantId, bidder = it?.bidder, signatory = it?.signatory, language = it?.language ?: "en", digits = it?.digits ?: "latin", catalogPages = it?.catalogPages ?: false) }
 
     private fun dto(r: DocumentRevision, files: List<DocumentRevisionFile>) =
         RevisionDto(r.id, r.revision, r.draft, r.createdAt, DocumentKind.entries.map { it.code }.filter { code -> files.any { it.kind == code } })

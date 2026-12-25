@@ -28,6 +28,7 @@ class DocumentControllerTest {
     @Autowired lateinit var mvc: MockMvc
     @MockkBean lateinit var tenderRepo: TenderRepository
     @MockkBean lateinit var documents: DocumentService
+    @MockkBean lateinit var datasheets: DatasheetService
     @MockkBean lateinit var jwtUtil: JwtUtil
 
     private val mine = Tender(id = 1L, userId = 1L, filename = "a", fileType = "pdf", status = "done")
@@ -41,9 +42,10 @@ class DocumentControllerTest {
     @Test
     @WithMockUser(username = "1")
     fun `somebody else's documents are out of reach, whatever is asked`() {
-        listOf(get("/rfp/2/documents"), put("/rfp/2/documents/setup").contentType(MediaType.APPLICATION_JSON).content("{}"), post("/rfp/2/documents/revisions"), get("/rfp/2/documents/revisions/1/quote"))
+        listOf(get("/rfp/2/documents"), put("/rfp/2/documents/setup").contentType(MediaType.APPLICATION_JSON).content("{}"), post("/rfp/2/documents/revisions"), get("/rfp/2/documents/revisions/1/quote"),
+            multipart("/rfp/2/documents/datasheets").file("files", byteArrayOf(1)), multipart("/rfp/2/documents/datasheets/9").file("file", byteArrayOf(1)), delete("/rfp/2/documents/datasheets/9"))
             .forEach { mvc.perform(it).andExpect(status().isForbidden) }
-        verify { documents wasNot Called }
+        verify { listOf(documents, datasheets) wasNot Called }
     }
 
     @Test
@@ -60,5 +62,25 @@ class DocumentControllerTest {
     fun `preparing while the tender is read is a conflict`() {
         every { documents.prepare(mine, 1L) } throws ReviewConflictException("This tender is still being processed")
         mvc.perform(post("/rfp/1/documents/revisions")).andExpect(status().isConflict)
+    }
+
+    @Test
+    @WithMockUser(username = "1")
+    fun `a data sheet is attached only to a product the tender offers`() {
+        val product = DossierProduct(9, "N", "Breaker", "S", "S", false)
+        every { documents.offered(mine) } returns listOf(product)
+        every { documents.overview(mine) } returns DocumentsDto(SetupBody(), emptyList(), 1, emptyList(), emptyList(), false)
+        every { datasheets.attach(mine, product, any(), "2-3", false, 1L, false) } returns com.rfp.domain.ProductDatasheet(productId = 9, documentId = 1, pageFrom = 2, pageTo = 3)
+        val file = org.springframework.mock.web.MockMultipartFile("file", "C:\\x\\n.pdf", "application/pdf", byteArrayOf(1))
+        mvc.perform(multipart("/rfp/1/documents/datasheets/9").file(file).param("pages", "2-3")).andExpect(status().isOk)
+        verify { datasheets.attach(mine, product, match { it.name == "n.pdf" }, "2-3", false, 1L, false) }
+        mvc.perform(multipart("/rfp/1/documents/datasheets/8").file(file)).andExpect(status().isNotFound)
+    }
+
+    @Test
+    @WithMockUser(username = "1")
+    fun `a missing source is told, not hidden`() {
+        every { documents.prepare(mine, 1L) } throws MissingSourceException("The file a.pdf is missing from the document store")
+        mvc.perform(post("/rfp/1/documents/revisions")).andExpect(status().isConflict).andExpect(jsonPath("$.error").value("The file a.pdf is missing from the document store"))
     }
 }

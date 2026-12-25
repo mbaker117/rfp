@@ -58,7 +58,7 @@ class Wording(language: String, digits: String) {
     fun place(p: SourcePlace?): String = if (p == null) "" else listOfNotNull(
         p.file, p.page?.let { "${get("page_short")} ${number(it)}" }, p.sheet, p.cell ?: p.row?.takeIf { p.page == null }?.let { "${get("row")} ${number(it)}" },
         p.block?.let { "${get("block")} ${number(it)}" },
-    ).joinToString(", ")
+    ).joinToString(if (rtl) "، " else ", ")
 
     fun source(s: ValueSource?): String = when {
         s == null -> ""
@@ -76,6 +76,27 @@ class Wording(language: String, digits: String) {
             "matrix" to ("Compliance and deviation matrix" to "جدول المطابقة والانحرافات"),
             "quote" to ("Quotation" to "عرض الأسعار"),
             "draft" to ("DRAFT - NOT FOR SUBMISSION" to "مسودة - غير معدّة للتقديم"),
+            "submittal" to ("Technical submittal" to "التقديم الفني"),
+            "report" to ("Matching report" to "تقرير المطابقة"),
+            "contents" to ("Contents" to "المحتويات"),
+            "schedule" to ("Schedule of offered items" to "جدول البنود المعروضة"),
+            "cut_sheets" to ("Data sheets" to "النشرات الفنية"),
+            "cut_sheet" to ("Data sheet page" to "صفحة النشرة"),
+            "deviation_schedule" to ("Deviation schedule" to "جدول الانحرافات"),
+            "no_deviations" to ("There are no deviations: every stated requirement is confirmed for every offered product." to "لا توجد انحرافات: جميع المتطلبات المذكورة مؤكدة لكل منتج معروض."),
+            "gap_report" to ("Gap report" to "تقرير النواقص"),
+            "gap_intro" to ("Items that are not offered, and points that could not be confirmed." to "بنود غير معروضة ونقاط لم يتسنَّ تأكيدها."),
+            "no_gaps" to ("There are no gaps." to "لا توجد نواقص."),
+            "gap" to ("What is missing" to "ما هو الناقص"),
+            "gap.no_sheet" to ("No data sheet is attached" to "لا توجد نشرة فنية مرفقة"),
+            "gap.unconfirmed" to ("Cannot be confirmed" to "لا يمكن تأكيده"),
+            "gap.accessory" to ("Needed with it and not offered" to "مطلوب معه وغير معروض"),
+            "trail" to ("Source trail" to "سجل المصادر"),
+            "trail_intro" to ("Where each item stands in the tender, and where each offered value was read." to "موضع كل بند في العطاء، ومصدر كل قيمة معروضة."),
+            "tender_place" to ("Place in the tender" to "الموضع في العطاء"),
+            "fingerprint" to ("Fingerprint of this revision's content" to "بصمة محتوى هذه المراجعة"),
+            "page" to ("Page" to "صفحة"),
+            "of" to ("of" to "من"),
             "draft_because" to ("This is a draft because:" to "هذه مسودة للأسباب التالية:"),
             "project" to ("Project" to "المشروع"),
             "reference" to ("Reference" to "المرجع"),

@@ -23,6 +23,8 @@ data class DocumentSetup(
     val language: String = "en",
     /** `latin` or `arabic`: how quantities and page numbers are written. */
     val digits: String = "latin",
+    /** A product without a data sheet is shown by its catalog page. */
+    val catalogPages: Boolean = false,
     val updatedAt: Instant = Instant.now(),
 )
 

@@ -15,7 +15,7 @@
       "items": { "$ref": "#/$defs/attributeResult" }
     },
     "line_verdict": {
-      "description": "The roll-up, computed in code: COMPLIANT only when every result is COMPLIANT; DEVIATION when any result is DEVIATION; otherwise UNVERIFIABLE. A single unverifiable attribute cannot be rounded up to compliant.",
+      "description": "The roll-up, computed in code over the results that are not informational: COMPLIANT only when every one is COMPLIANT and there is at least one; DEVIATION when any is DEVIATION; otherwise UNVERIFIABLE. A single unverifiable attribute cannot be rounded up to compliant.",
       "$ref": "#/$defs/verdict"
     },
     "score": {
@@ -73,6 +73,14 @@
           "description": "The provenance of the offered value, carried through from the product. A deviation resting on a scraped value is weaker evidence than one resting on a feed.",
           "type": ["string", "null"],
           "enum": ["human", "feed", "decoder", "cert_registry", "llm_parse", "scrape", null]
+        },
+        "safety_critical": {
+          "description": "Failing this can injure someone or get a submittal rejected, so it is never set aside to find a product.",
+          "type": "boolean"
+        },
+        "informational": {
+          "description": "True: shown with its verdict, and left out of the line verdict and the score.",
+          "type": "boolean"
         }
       },
       "allOf": [

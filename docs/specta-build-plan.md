@@ -287,7 +287,7 @@ Exit: verdict accuracy on labeled attributes; a correction demonstrably changes 
 |---|---|---|---|
 | P4.1 | §6.8 correction capture: "Remember this?", `learn_scope`, reason codes, alias/rule derivation, conflict check | §6.8 | MISSING — overrides record nothing, so the stated moat accrues at zero |
 | P4.2 | M5 confidence (weighted signals) + calibration + `auto_suggested`/`needs_review`/`NOT_FOUND` routing | §6.7 | MISSING — one integer: share of attrs compliant |
-| P4.3 | Line-level verdict with fail-safe aggregation; `safety_critical`, `required_for_compliance` | §6.5 | MISSING — and the exact name/MPN path skips attribute comparison entirely |
+| P4.3 | Line-level verdict with fail-safe aggregation; `safety_critical`, `required_for_compliance` | §6.5 | **DONE** — `ComplianceChecker` (V28), used by the matcher, the proposal search and overrides alike. All 1,650 verdicts of the matching harness are as labelled. Nothing in the UI sets `required_for_compliance` |
 | P4.4 | `range_contains` and `superset` match ops | §3, §6.5 | **DONE** in the filter (V25); no class uses `superset` yet, and nothing in the UI sets it |
 | P4.5 | §6.6 rules engine: predicate DSL, exclude/require/prefer/bundle, scoping, priority, kill switch, audit | §6.6 | MISSING |
 | P4.6 | Review UI for lines | §6.7 | MISSING |

@@ -1,10 +1,11 @@
 package com.rfp.controller
 
 import com.ninjasquad.springmockk.MockkBean
+import com.rfp.domain.Product
 import com.rfp.domain.Proposal
+import com.rfp.domain.Supplier
 import com.rfp.domain.Tender
 import com.rfp.domain.TenderLine
-import com.rfp.repository.AttributeDefRepository
 import com.rfp.repository.ProductPriceRepository
 import com.rfp.repository.ProductRepository
 import com.rfp.repository.ProposalRepository
@@ -12,6 +13,7 @@ import com.rfp.repository.TenderLineRepository
 import com.rfp.repository.TenderRepository
 import com.rfp.repository.TenderSupplierRepository
 import com.rfp.security.JwtUtil
+import com.rfp.service.MatchingEngineService
 import com.rfp.service.ProposalDto
 import com.rfp.service.ProposalService
 import io.mockk.Called
@@ -41,7 +43,7 @@ class ProposalControllerTest {
     @MockkBean lateinit var tenderLineRepo: TenderLineRepository
     @MockkBean lateinit var productRepo: ProductRepository
     @MockkBean lateinit var productPriceRepo: ProductPriceRepository
-    @MockkBean lateinit var attrDefRepo: AttributeDefRepository
+    @MockkBean lateinit var matching: MatchingEngineService
     @MockkBean lateinit var tenderSupplierRepo: TenderSupplierRepository
     @MockkBean lateinit var tenderRepo: TenderRepository
     @MockkBean lateinit var proposalRepo: ProposalRepository
@@ -56,6 +58,10 @@ class ProposalControllerTest {
         every { tenderRepo.findById(2L) } returns Optional.of(theirs)
         every { proposalRepo.findById(1L) } returns Optional.of(Proposal(id = 1L, tender = mine, variant = "PERFECT"))
         every { proposalRepo.findById(9L) } returns Optional.of(Proposal(id = 9L, tender = theirs, variant = "PERFECT"))
+        every { tenderSupplierRepo.findSupplierIdsByTenderId(1L) } returns listOf(3L)
+        every { productRepo.findById(any()) } returns Optional.empty()
+        every { productRepo.findById(42L) } returns Optional.of(Product(id = 42L, supplier = Supplier(id = 3L, name = "S"), name = "p", source = "upload"))
+        every { productRepo.findById(43L) } returns Optional.of(Product(id = 43L, supplier = Supplier(id = 4L, name = "Other"), name = "p", source = "upload"))
         every { tenderLineRepo.findById(5L) } returns Optional.of(TenderLine(id = 5L, tender = mine, rawText = "x"))
         every { tenderLineRepo.findById(8L) } returns Optional.of(TenderLine(id = 8L, tender = theirs, rawText = "x"))
     }
@@ -78,6 +84,13 @@ class ProposalControllerTest {
         mvc.perform(override("/rfp/1/proposals/9/lines/5")).andExpect(status().isNotFound)
         mvc.perform(override("/rfp/1/proposals/1/lines/8")).andExpect(status().isNotFound)
         mvc.perform(get("/rfp/1/proposals/9/lines/8/search?q=x")).andExpect(status().isNotFound)
+        verify { proposalService wasNot Called }
+    }
+
+    @Test
+    @WithMockUser(username = "1")
+    fun `a product of a supplier this tender does not use cannot be chosen`() {
+        mvc.perform(patch("/rfp/1/proposals/1/lines/5").with(csrf()).contentType(MediaType.APPLICATION_JSON).content("""{"productId": 43}""")).andExpect(status().isNotFound)
         verify { proposalService wasNot Called }
     }
 

@@ -57,6 +57,10 @@ class MatchingHarnessTest(
         }
     }
 
+    /** The label of one requirement for one product, again without the matcher's code. */
+    private fun label(p: Product, name: String, want: Any): String =
+        if (specs(p)[name] == null) "UNVERIFIABLE" else if (name == "brand" && specs(p)[name] != want || name != "brand" && !complies(p, mapOf(name to want))) "DEVIATION" else "COMPLIANT"
+
     @Test
     fun `100 labelled lines`() {
         val tag = UUID.randomUUID().toString().take(8)
@@ -110,7 +114,7 @@ class MatchingHarnessTest(
         val embeddings = EmbeddingClient()
         val retriever = ProductRetriever(jdbc, embeddings)
         MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, MatchIndex(jdbc), HardFilter(jdbc), retriever, Reranker(llm),
-            ClassScoper(classes, ClassMatcher(embeddings, centroids, aliases, classes, products, llm), retriever, llm), llm).matchTender(tender, listOf(supplier.id))
+            ClassScoper(classes, ClassMatcher(embeddings, centroids, aliases, classes, products, llm), retriever, llm), ComplianceChecker(HardFilter(jdbc), MatchIndex(jdbc), products, jdbc), llm).matchTender(tender, listOf(supplier.id))
         em.flush()
 
         val answers = cases.associateWith { results.findByLineId(it.line.id)!! }
@@ -125,6 +129,24 @@ class MatchingHarnessTest(
         println("Matching harness: 100 synthetic lines, $calls model calls (all misbehaving)")
         println("  target first: $top1/${withTarget.size}, in the first three: $top3/${withTarget.size}")
         println("  called matched: ${matched.size}, wrongly: ${wrong.size}; something complies: ${possible.size}, found: ${possible.count { it.value.status == "matched" }}")
+
+        // §9 compliance: every verdict shown, for the product chosen and for each alternative, against its label.
+        val byId = catalog.associateBy { it.id }
+        val judged = answers.flatMap { (c, r) ->
+            (listOfNotNull(r.product?.let { it.id to json.readTree(r.attributeVerdicts) }) + json.readTree(r.alternatives).map { it["productId"].asLong() to it["attributeVerdicts"] })
+                .flatMap { (id, verdicts) -> verdicts.filter { it["attr"].asText() in c.required }.map {
+                    val said = it["verdict"].asText(); val want = c.required.getValue(it["attr"].asText()); val offered = specs(byId.getValue(id))[it["attr"].asText()]
+                    // Without a kind of product nobody has said whether more is better, so another number proves nothing.
+                    val labelled = if (c.kind == Kind.NO_CLASS && want is Number && offered != null && offered != want) "UNVERIFIABLE" else label(byId.getValue(id), it["attr"].asText(), want)
+                    if (said != labelled) println("  MISJUDGED ${c.kind} line ${c.line.lineNo}: $it, labelled $labelled")
+                    said to labelled
+                } }
+        }
+        println("  verdicts: ${judged.size}, as labelled: ${judged.count { it.first == it.second }} (${judged.groupingBy { it.second }.eachCount()})")
+        assertThat(judged).hasSizeGreaterThan(500)
+        assertThat(judged.count { it.first != it.second }).describedAs("misjudged, printed above").isZero()
+        assertThat(judged.map { it.second }.toSet()).describedAs("all three verdicts occur").hasSize(3)
+        assertThat(matched.values.map { it.lineVerdict }.toSet()).containsExactly("COMPLIANT")
 
         assertThat(answers.values.flatMap { r -> listOfNotNull(r.product?.id) + json.readTree(r.alternatives).map { it["productId"].asLong() } }).describedAs("only products of the catalog").isSubsetOf(catalog.map { it.id })
         assertThat(calls).isPositive()

@@ -44,4 +44,7 @@ data class Product(
     val identityKey: String? = null,
     val createdAt: Instant = Instant.now(),
     val updatedAt: Instant = Instant.now()
-)
+) {
+    /** May be offered to a client. Unconfirmed stays offered (build plan, *T0 origin and sellable*). */
+    val offered: Boolean get() = !isStale && lifecycle == "active" && sellable != false
+}

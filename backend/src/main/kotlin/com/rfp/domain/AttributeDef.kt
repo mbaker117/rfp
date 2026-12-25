@@ -34,7 +34,9 @@ data class AttributeDef(
     /** Required for a complete record of this class; A6 checks completeness and section 4.4 gates on it. */
     val required: Boolean = false,
     /** Never set aside when looking for a product (§6.2). Null: decided by the name, see SafetyCritical. */
-    val safetyCritical: Boolean? = null
+    val safetyCritical: Boolean? = null,
+    /** False: shown with its verdict, and decides nothing (§2.1). */
+    val requiredForCompliance: Boolean = true
 ) {
     override fun equals(other: Any?) = other is AttributeDef && id == other.id
     override fun hashCode() = id.hashCode()

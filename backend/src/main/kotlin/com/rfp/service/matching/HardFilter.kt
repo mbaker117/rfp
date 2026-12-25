@@ -34,15 +34,24 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
 
     open fun pool(scope: Scope, requirements: List<Requirement>): List<Candidate> {
         if (scope.supplierIds.isEmpty() || (scope.productIds ?: scope.classIds).isEmpty()) return emptyList()
+        return select(requirements, "p.tenant_id = ? AND p.supplier_id = ANY (?) AND ${if (scope.productIds != null) "p.id" else "p.class_id"} = ANY (?) AND $OFFERED",
+            listOf(scope.tenantId, scope.supplierIds.toTypedArray(), (scope.productIds ?: scope.classIds).toTypedArray()))
+    }
+
+    /** The same answers for products already chosen, whether or not they are still on offer. */
+    open fun answers(tenantId: UUID, productIds: Collection<Long>, requirements: List<Requirement>): List<Candidate> =
+        if (productIds.isEmpty()) emptyList() else select(requirements, "p.tenant_id = ? AND p.id = ANY (?)", listOf(tenantId, productIds.toTypedArray()))
+
+    private fun select(requirements: List<Requirement>, where: String, whereArgs: List<Any>): List<Candidate> {
         val selectArgs = mutableListOf<Any>()
         val answers = requirements.mapIndexed { i, r -> "${answer("v$i", r, selectArgs)} AS a$i" }
         val joins = requirements.indices.joinToString("\n") { "LEFT JOIN product_index_value v$it ON v$it.product_id = p.id AND v$it.name = ?" }
         val sql = """SELECT p.id${answers.joinToString("") { ", $it" }}
             FROM product p JOIN product_index i ON i.product_id = p.id
             $joins
-            WHERE p.tenant_id = ? AND p.supplier_id = ANY (?) AND ${if (scope.productIds != null) "p.id" else "p.class_id"} = ANY (?) AND $OFFERED
+            WHERE $where
             ORDER BY p.id"""
-        val args = selectArgs + requirements.map { it.name } + listOf(scope.tenantId, scope.supplierIds.toTypedArray(), (scope.productIds ?: scope.classIds).toTypedArray())
+        val args = selectArgs + requirements.map { it.name } + whereArgs
         return jdbc.query(sql, { rs, _ ->
             Candidate(rs.getLong(1), requirements.indices.map { ANSWERS.getValue(rs.getString(it + 2)) })
         }, *args.toTypedArray())
@@ -69,6 +78,8 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
         val slack = maxOf(Math.abs(num) * TOLERANCE, 1e-9)
         val unknown = "$v.num IS NULL"
         return when (r.op) {
+            // Equal is equal; any other number may be better or worse, and calling it wrong would claim to know.
+            Requirement.UNDEFINED -> case("$unknown OR abs($v.num - ?) > ?", "TRUE", num, slack)
             "gte" -> case(unknown, "coalesce($v.num_hi, $v.num) >= ?", num - slack)
             "gt" -> case(unknown, "coalesce($v.num_hi, $v.num) > ?", num + slack)
             "lte" -> case(unknown, "$v.num <= ?", num + slack)

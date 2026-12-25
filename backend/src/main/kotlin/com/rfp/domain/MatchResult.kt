@@ -33,7 +33,10 @@ data class MatchResult(
     val relaxations: Array<String> = emptyArray(),
     /** The model's sentence on why this product; for display only. */
     val explanation: String? = null,
-    val rerankFailed: Boolean = false
+    val rerankFailed: Boolean = false,
+    /** COMPLIANT, DEVIATION or UNVERIFIABLE for the line as a whole (§6.5); null when there is no product. */
+    val lineVerdict: String? = null,
+    val engineVersion: String? = null
 ) {
     override fun equals(other: Any?) = other is MatchResult && id == other.id && (id != 0L || this === other)
     override fun hashCode() = id.hashCode()

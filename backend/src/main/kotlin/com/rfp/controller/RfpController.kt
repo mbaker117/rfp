@@ -156,7 +156,8 @@ open class RfpController(
                 "alternatives" to r.alternatives,
                 "reason" to r.reason,
                 "relaxations" to r.relaxations,
-                "explanation" to r.explanation
+                "explanation" to r.explanation,
+                "lineVerdict" to r.lineVerdict
             )
         }
         return ResponseEntity.ok(mapOf("rfpId" to tender.id, "status" to tender.status, "lineCount" to lines.size, "items" to results,

@@ -1,5 +1,6 @@
 'use client';
 import { Fragment, useState } from 'react';
+import { VerdictChip } from '@/src/components/VerdictChip';
 import type { MatchResultItem, AttributeVerdict, Alternative } from '@/src/lib/types';
 
 // The backend stores attribute_verdicts / alternatives as jsonb and serializes
@@ -22,7 +23,17 @@ const REASONS: Record<string, string> = {
   class_uncertain: 'Kind of product unclear',
   nothing_to_check: 'No requirements to check',
   named_product_deviates: 'The named product differs',
+  named_product_unconfirmed: 'The catalog does not confirm everything about the named product',
   no_confident_choice: 'No clear best product',
+};
+
+const CAUSES: Record<string, string> = {
+  product_missing_attr: 'not in the catalog',
+  no_attribute_def: 'not a known property of this product type',
+  value_not_comparable: 'the catalog value cannot be compared',
+  below_requirement: 'lower than required',
+  above_limit: 'higher than allowed',
+  wrong_value: 'different from what is required',
 };
 
 function reasonText(item: MatchResultItem): string | null {
@@ -80,7 +91,7 @@ function ExpandedRow({ item }: { item: MatchResultItem }) {
                         v.verdict === 'COMPLIANT' ? 'text-emerald-600'
                         : v.verdict === 'DEVIATION' ? 'text-red-600'
                         : 'text-slate-400'
-                      }`}>{v.verdict}</td>
+                      }`}>{v.verdict}{v.cause && <span className="block font-normal text-slate-500">{CAUSES[v.cause] ?? v.cause}</span>}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -96,6 +107,7 @@ function ExpandedRow({ item }: { item: MatchResultItem }) {
                     {alt.name}
                     {alt.mpn && <span className="text-slate-400 ml-1">({alt.mpn})</span>}
                     <span className="ml-2 text-slate-500">score: {alt.score}</span>
+                    <VerdictChip verdict={alt.lineVerdict} />
                     {(alt.relaxations?.length ?? 0) > 0 && <span className="block text-amber-800">Does not meet or state: {alt.relaxations!.join(', ')}</span>}
                   </li>
                 ))}
@@ -148,6 +160,7 @@ export function ReportTable({ items }: { items: MatchResultItem[] }) {
                 <td className="px-4 py-3"><ScoreBar score={item.score} /></td>
                 <td className="px-4 py-3">
                   <StatusBadge status={item.status} />
+                  <VerdictChip verdict={item.lineVerdict} />
                   {reasonText(item) && <span className="block mt-1 text-xs text-slate-500">{reasonText(item)}</span>}
                   {item.needsReview && <span className="block mt-1 text-xs text-amber-800">needs review</span>}
                 </td>

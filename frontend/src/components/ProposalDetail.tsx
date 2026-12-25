@@ -156,6 +156,7 @@ export function ProposalDetail({ rfpId, proposal, token, onProposalChange, clien
     const isDone = targetLine?.acceptanceProbability !== null && targetLine?.acceptanceProbability !== undefined;
     const isTimedOut = overrideStartTime !== null && Date.now() - overrideStartTime > 30000;
     if (isDone || isTimedOut) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- ends the polling this effect drives
       setOverridingLineId(null);
       setOverrideStartTime(null);
       return;

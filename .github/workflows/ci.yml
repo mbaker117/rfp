@@ -21,6 +21,20 @@ jobs:
   backend:
     name: Backend tests and harness gates
     runs-on: ubuntu-latest
+    # The matching harness and every @DataJpaTest run against a real Postgres, because the SQL is what decides.
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: rfp
+          POSTGRES_PASSWORD: rfp
+          POSTGRES_DB: rfp
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -31,8 +45,9 @@ jobs:
           distribution: temurin
           cache: maven
 
-      # The whole suite, which includes HarnessGateTest: the §9 regression gate is an ordinary test, so a
-      # regression fails here and in a local `mvn test` alike, rather than only in CI.
+      # The whole suite, which includes the §9 gates as ordinary tests, so a regression fails here and in a local
+      # `mvn test` alike: HarnessGateTest (the stub), ExtractionGateTest (recorded model answers through the real
+      # extraction) and MatchingHarnessTest (matches and verdicts against an independent oracle).
       - name: Backend tests
         working-directory: backend
         run: mvn -B --no-transfer-progress test

@@ -68,7 +68,9 @@ class SubmittalPackTest {
         Loader.loadPDF(render(dossier()).bytes).use { doc ->
             val image = org.apache.pdfbox.rendering.PDFRenderer(doc).renderImageWithDPI(2, 60f)
             val dark = (0 until image.height).drop(image.height / 10).flatMap { y -> (0 until image.width).map { image.getRGB(it, y) and 0xFFFFFF } }.minBy { (it shr 16) + (it shr 8 and 0xFF) + (it and 0xFF) }
-            assertThat(listOf(dark shr 16, dark shr 8 and 0xFF, dark and 0xFF)).describedAs("black, not the colour of our headings").allSatisfy { assertThat(it).isLessThan(20) }
+            val channels = listOf(dark shr 16, dark shr 8 and 0xFF, dark and 0xFF)
+            // Not "black": how dark a thin letter gets depends on the machine that draws it. A tint does not.
+            assertThat(channels.max() - channels.min()).describedAs("grey to black, not the blue of our headings: $channels").isLessThan(12)
         }
     }
 

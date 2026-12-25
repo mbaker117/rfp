@@ -1,5 +1,6 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import Home from '../app/page';
+import { api } from '../lib/api';
 
 // Mock Next.js navigation
 const mockPush = jest.fn();
@@ -68,7 +69,6 @@ describe('Home page — Step 2 catalog drop zone', () => {
   });
 
   it('calls registerSupplier and uploadCatalog when a file is dropped', async () => {
-    const { api } = require('../lib/api');
     render(<Home />);
     const dropZone = screen.getByTestId('catalog-drop-zone');
     const file = new File(['content'], 'my-catalog.pdf', { type: 'application/pdf' });

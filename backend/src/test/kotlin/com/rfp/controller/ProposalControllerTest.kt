@@ -47,6 +47,8 @@ class ProposalControllerTest {
     @MockkBean lateinit var tenderSupplierRepo: TenderSupplierRepository
     @MockkBean lateinit var tenderRepo: TenderRepository
     @MockkBean lateinit var proposalRepo: ProposalRepository
+    @MockkBean lateinit var proposalLineRepo: com.rfp.repository.ProposalLineRepository
+    @MockkBean lateinit var corrections: com.rfp.service.matching.CorrectionService
 
     /** Tender 1 belongs to user 1 and holds proposal 1 and line 5; tender 2 is user 2's, with proposal 9 and line 8. */
     @BeforeEach
@@ -142,5 +144,18 @@ class ProposalControllerTest {
         )
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.status").value("ok"))
+    }
+
+    @Test
+    @WithMockUser(username = "1")
+    fun `an override with a reason is kept as a correction, one without is not`() {
+        every { proposalService.overrideLine(1L, 5L, 42L) } just Runs
+        every { proposalLineRepo.findByProposalIdAndLineId(1L, 5L) } returns null
+        every { corrections.record(any(), any(), any(), any(), any(), any()) } returns com.rfp.service.matching.Learned("rule", 1L, "applied", "ok")
+        mvc.perform(override("/rfp/1/proposals/1/lines/5")).andExpect(status().isOk)
+        verify { corrections wasNot Called }
+        mvc.perform(patch("/rfp/1/proposals/1/lines/5").with(csrf()).contentType(MediaType.APPLICATION_JSON).content("""{"productId":42,"reason":"preference","learnScope":"client"}"""))
+            .andExpect(jsonPath("$.learned.status").value("applied"))
+        verify { corrections.record(match { it.id == 5L }, null, match { it!!.id == 42L }, match { it.learnScope == "client" }, 1L, false) }
     }
 }

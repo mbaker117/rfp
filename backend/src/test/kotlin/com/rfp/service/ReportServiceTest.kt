@@ -23,7 +23,9 @@ class ReportServiceTest {
     private val matchResultRepo = mockk<MatchResultRepository>()
     private val proposalRepo = mockk<ProposalRepository>()
     private val proposalLineRepo = mockk<ProposalLineRepository>()
-    private val service = ReportService(tenderRepo, tenderLineRepo, matchResultRepo, proposalRepo, proposalLineRepo)
+    private val decisionRepo = mockk<com.rfp.repository.MatchDecisionRepository> { every { findByTenderId(any()) } returns emptyList() }
+    private val productRepo = mockk<com.rfp.repository.ProductRepository> { every { findAllById(any()) } returns emptyList() }
+    private val service = ReportService(tenderRepo, tenderLineRepo, matchResultRepo, proposalRepo, proposalLineRepo, decisionRepo, productRepo)
 
     private val supplier = Supplier(id = 1, name = "Acme Corp", country = "Jordan")
     private val tender = Tender(id = 1L, userId = 1L, filename = "test.pdf", fileType = "pdf", status = "done")
@@ -182,5 +184,16 @@ class ReportServiceTest {
         every { matchResultRepo.findByLineTenderId(1L) } returns listOf(result)
         val cell = XSSFWorkbook(ByteArrayInputStream(service.exportXlsx(1L))).getSheetAt(0).getRow(1).getCell(11)
         assertEquals("RH-100; XX-9 (not offered by the chosen suppliers)", cell.stringCellValue)
+    }
+
+    @Test
+    fun `an export shows what a person decided, not what was suggested`() {
+        every { tenderRepo.findById(1L) } returns Optional.of(tender)
+        every { matchResultRepo.findByLineTenderId(1L) } returns listOf(makeResult(makeLine(1L, "a"), "Suggested", 95), makeResult(makeLine(2L, "b"), "Suggested", 95))
+        every { decisionRepo.findByTenderId(1L) } returns listOf(com.rfp.domain.MatchDecision(lineId = 1, outcome = "product", productId = 8, userId = 1), com.rfp.domain.MatchDecision(lineId = 2, outcome = "no_bid", userId = 1))
+        every { productRepo.findAllById(listOf(8L)) } returns listOf(Product(id = 8, supplier = supplier, name = "Chosen", source = "upload"))
+        val sheet = XSSFWorkbook(ByteArrayInputStream(service.exportXlsx(1L))).getSheetAt(0)
+        assertEquals(listOf("Chosen", ""), listOf(1, 2).map { sheet.getRow(it).getCell(3).stringCellValue })
+        assertEquals("decided", sheet.getRow(1).getCell(7).stringCellValue)
     }
 }

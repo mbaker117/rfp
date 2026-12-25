@@ -56,6 +56,7 @@ open class MatchingEngineService(
     private val checker: ComplianceChecker,
     private val classRepo: ProductClassRepository,
     private val ruleEngine: RuleEngine,
+    private val aliases: MatchAliasService,
     private val llmService: LlmService,
 ) {
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
@@ -95,7 +96,7 @@ open class MatchingEngineService(
     /** Which of [productIds] a rule rules out for [line]. A person may still choose one, and should know. */
     @Transactional(readOnly = true)
     open fun ruledOut(line: TenderLine, productIds: Collection<Long>): Set<Long> {
-        val rules = ruleEngine.forTender(line.tender).forLine(searchText(line), mapper.readValue(line.attributes), listOfNotNull(line.productClass))
+        val rules = ruleEngine.forTender(line.tender).forLine(searchText(line), CorrectionService.description(line), mapper.readValue(line.attributes), listOfNotNull(line.productClass))
         return productIds.toSet() - rules.allowed(productIds.distinct().map { Candidate(it, emptyList()) }).map { it.productId }.toSet()
     }
 
@@ -104,8 +105,8 @@ open class MatchingEngineService(
         index.refresh(tender.tenantId, supplierIds, null)
         // Tagged with the tender, so that its budget covers matching as well as reading (§5.3).
         llmService.withTender(tender.id, tender.budgetUsd) {
-            val rules = ruleEngine.forTender(tender)
-            val outcomes = lines.map { it to outcomeFor(it, Scope(tender.tenantId, supplierIds, emptyList()), rules) }
+            val taught = Taught(ruleEngine.forTender(tender), aliases.active())
+            val outcomes = lines.map { it to outcomeFor(it, Scope(tender.tenantId, supplierIds, emptyList()), taught) }
             val orders = reranker.rerank(outcomes.mapNotNull { (line, outcome) -> cards(line, outcome) })
             outcomes.forEach { (line, outcome) -> save(line, reordered(outcome, orders[line.id]), supplierIds) }
         }
@@ -139,6 +140,9 @@ open class MatchingEngineService(
         )
     }
 
+    /** What people have taught, read once per run. */
+    private class Taught(val rules: TenderRules, val phrases: KnownPhrases)
+
     /** What was decided for a line, before it is written down. */
     private data class Outcome(
         val best: Candidate?,
@@ -146,8 +150,8 @@ open class MatchingEngineService(
         val reason: MatchReason? = null,
         val alternatives: List<Candidate> = emptyList(),
         val requirements: List<Requirement> = emptyList(),
-        /** The words of the line that name the product, when it does. */
-        val named: String? = null,
+        /** What in the line names the product, when something does. */
+        val named: Named? = null,
         /** [best] and every product as good as it on paper, in retrieval order. */
         val peers: List<Candidate> = emptyList(),
         val explanation: String? = null,
@@ -156,20 +160,20 @@ open class MatchingEngineService(
         val preferred: List<Long> = emptyList(),
     )
 
-    private fun outcomeFor(line: TenderLine, everything: Scope, tenderRules: TenderRules): Outcome {
+    private fun outcomeFor(line: TenderLine, everything: Scope, taught: Taught): Outcome {
         val attributes: Map<String, Any?> = mapper.readValue(line.attributes)
-        named(line, attributes, everything)?.let { (product, words) ->
-            val rules = tenderRules.forLine(searchText(line), attributes, listOfNotNull(product.productClass))
+        named(line, attributes, everything, taught.phrases)?.let { (product, words) ->
+            val rules = taught.rules.forLine(searchText(line), CorrectionService.description(line), attributes, listOfNotNull(product.productClass))
             // A rule against the very product the line names leaves the line to be matched like any other.
             if (rules.allowed(listOf(Candidate(product.id, emptyList()))).isNotEmpty())
                 return namedOutcome(product, words, everything, requirementsOf(line, listOfNotNull(product.productClass?.id))).copy(rules = rules)
         }
         val text = searchText(line)
-        val classes = scoper.scope(everything.tenantId, everything.supplierIds.toList(), line, text, attributes.keys)
+        val classes = scoper.scope(everything.tenantId, everything.supplierIds.toList(), line, text, attributes.keys, taught.phrases.productClass(text))
         val scope = everything.copy(classIds = classes.classIds,
             productIds = if (classes.classIds.isEmpty()) retriever.search(everything.tenantId, everything.supplierIds, text) else null)
         val byId = classRepo.findAllById(classes.classIds).associateBy { it.id }
-        val rules = tenderRules.forLine(text, attributes, classes.classIds.mapNotNull(byId::get))
+        val rules = taught.rules.forLine(text, CorrectionService.description(line), attributes, classes.classIds.mapNotNull(byId::get))
         val outcome = choose(line, scope, requirementsOf(line, classes.classIds), rules).copy(rules = rules)
         // Without a class nobody has checked that this is even the right kind of thing, so it is not called matched.
         return if (classes.certain) outcome
@@ -220,18 +224,19 @@ open class MatchingEngineService(
     /** What the line says, make and model included: the description leaves those out. */
     private fun searchText(line: TenderLine): String = listOfNotNull(line.description, line.rawText.takeIf { it != line.description }).joinToString(" ")
 
-    /** The product the line names outright, by its part number or by its full name, and the words that do so. */
-    private fun named(line: TenderLine, attributes: Map<String, Any?>, scope: Scope): Pair<Product, String>? {
+    /** The product the line names outright, by its part number, by its full name or by words somebody taught. */
+    private fun named(line: TenderLine, attributes: Map<String, Any?>, scope: Scope, phrases: KnownPhrases): Pair<Product, Named>? {
         // Only when it is one product: catalog names are generic, and picking the first of five "NSX breaker" is a guess.
         fun offered(products: List<Product>) = products.filter { it.offered }.singleOrNull()
         val name = line.description?.trim()?.takeIf { it.isNotEmpty() }
         return listOfNotNull(attributes["mpn"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }, name).firstNotNullOfOrNull { text ->
-            offered(productRepo.findBySupplierIdInAndIsStaleAndMpnIgnoreCase(scope.supplierIds.toList(), false, text))?.let { it to text }
-        } ?: name?.let { offered(productRepo.findBySupplierIdInAndIsStaleAndNameIgnoreCase(scope.supplierIds.toList(), false, it))?.let { p -> p to it } }
+            offered(productRepo.findBySupplierIdInAndIsStaleAndMpnIgnoreCase(scope.supplierIds.toList(), false, text))?.let { it to Named(text) }
+        } ?: name?.let { offered(productRepo.findBySupplierIdInAndIsStaleAndNameIgnoreCase(scope.supplierIds.toList(), false, it))?.let { p -> p to Named(it) } }
+            ?: phrases.product(searchText(line))?.let { (id, words) -> offered(productRepo.findAllById(listOf(id)).filter { it.supplier.id in scope.supplierIds })?.let { it to Named(words, byAlias = true) } }
     }
 
     /** Naming a product settles which one, not whether it is what the rest of the line describes. */
-    private fun namedOutcome(product: Product, words: String, scope: Scope, requirements: List<Requirement>): Outcome {
+    private fun namedOutcome(product: Product, words: Named, scope: Scope, requirements: List<Requirement>): Outcome {
         val reason = when (checker.check(scope.tenantId, 0, requirements, listOf(product.id), words)[product.id]?.lineVerdict) {
             Answer.COMPLIANT -> null
             Answer.DEVIATION -> MatchReason.NAMED_PRODUCT_DEVIATES

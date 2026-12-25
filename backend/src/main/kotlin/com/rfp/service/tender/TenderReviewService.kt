@@ -48,6 +48,7 @@ open class TenderReviewService(
     private val proposalLineRepo: ProposalLineRepository,
     private val matching: MatchingEngineService,
     private val schemaService: AttributeSchemaService? = null,
+    private val decisionRepo: MatchDecisionRepository? = null,
 ) {
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
 
@@ -90,6 +91,8 @@ open class TenderReviewService(
             attributes = mapper.writeValueAsString(MatcherView.of(canonical, brands, productClass, schemaService)),
             status = if (productClass == null) "unclassified" else "extracted",
         ))
+        // A product chosen for the old requirement says nothing about the new one, so somebody has to choose again.
+        decisionRepo?.deleteByLineId(lineId)
         matching.rematch(tender.id, listOf(saved))
         return saved
     }

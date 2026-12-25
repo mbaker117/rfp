@@ -3,6 +3,7 @@ package com.rfp.controller
 import com.rfp.domain.TenderLine
 import com.rfp.repository.ProductPriceRepository
 import com.rfp.repository.ProductRepository
+import com.rfp.repository.ProposalLineRepository
 import com.rfp.repository.ProposalRepository
 import com.rfp.repository.TenderLineRepository
 import com.rfp.repository.TenderRepository
@@ -11,13 +12,16 @@ import com.rfp.service.MatchingEngineService
 import com.rfp.service.ProposalDto
 import com.rfp.service.ProposalService
 import com.rfp.service.matching.Answer
+import com.rfp.service.matching.CorrectionService
+import com.rfp.service.matching.DecisionRequest
 import org.springframework.data.domain.PageRequest
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.Authentication
 import org.springframework.web.bind.annotation.*
 import java.math.BigDecimal
 
-data class OverrideRequest(val productId: Long)
+/** With a [reason] the change is kept as a correction, and remembered as far as [learnScope] says (§6.8). */
+data class OverrideRequest(val productId: Long, val reason: String? = null, val learnScope: String = "none", val aliasText: String? = null, val note: String? = null)
 
 data class SearchResultDto(
     val productId: Long,
@@ -45,6 +49,8 @@ class ProposalController(
     private val tenderSupplierRepo: TenderSupplierRepository,
     private val tenderRepo: TenderRepository,
     private val proposalRepo: ProposalRepository,
+    private val proposalLineRepo: ProposalLineRepository,
+    private val corrections: CorrectionService,
 ) {
     @PostMapping
     fun generate(@PathVariable rfpId: Long, auth: Authentication): ResponseEntity<Map<String, String>> {
@@ -66,13 +72,17 @@ class ProposalController(
         @PathVariable lineId: Long,
         @RequestBody req: OverrideRequest,
         auth: Authentication
-    ): ResponseEntity<Map<String, String>> {
-        requireOwn(rfpId, proposalId, lineId, auth)
+    ): ResponseEntity<Map<String, Any?>> {
+        val line = requireOwn(rfpId, proposalId, lineId, auth)
         // Only what the search could have shown: another supplier's product is not on offer for this tender.
-        productRepo.findById(req.productId).orElse(null)?.takeIf { it.offered && it.supplier.id in tenderSupplierRepo.findSupplierIdsByTenderId(rfpId) }
+        val product = productRepo.findById(req.productId).orElse(null)?.takeIf { it.offered && it.supplier.id in tenderSupplierRepo.findSupplierIdsByTenderId(rfpId) }
             ?: throw NoSuchElementException("Product ${req.productId} not found")
+        val learned = req.reason?.let {
+            corrections.record(line, proposalLineRepo.findByProposalIdAndLineId(proposalId, lineId)?.selectedProduct?.id, product,
+                DecisionRequest(productId = req.productId, reason = it, learnScope = req.learnScope, aliasText = req.aliasText, note = req.note), auth.userId(), auth.isAdmin())
+        }
         proposalService.overrideLine(proposalId, lineId, req.productId)
-        return ResponseEntity.ok(mapOf("status" to "ok"))
+        return ResponseEntity.ok(mapOf("status" to "ok", "learned" to learned))
     }
 
     @GetMapping("/{proposalId}/lines/{lineId}/search")

@@ -49,11 +49,12 @@ open class RuleEngine(private val repo: MatchRuleRepository, private val jdbc: J
 
 class TenderRules internal constructor(private val rules: List<RuleEngine.Loaded>, private val jdbc: JdbcTemplate) {
 
-    fun forLine(text: String, attributes: Map<String, Any?>, classes: List<ProductClass>): LineRules {
+    fun forLine(text: String, description: String, attributes: Map<String, Any?>, classes: List<ProductClass>): LineRules {
         if (rules.isEmpty()) return LineRules(emptyList(), jdbc)
         val facts = Facts { field ->
             when (field) {
                 "text" -> IndexValue.of(field, text)
+                "description" -> IndexValue.of(field, description)
                 "class" -> classes.firstOrNull()?.let { IndexValue.of(field, it.name) }
                 else -> IndexValue.of(field, attributes[field])
             }

@@ -50,7 +50,8 @@ open class ProposalService(
     private val productRepo: ProductRepository,
     private val productPriceRepo: ProductPriceRepository,
     private val matching: MatchingEngineService,
-    private val llmService: LlmService
+    private val llmService: LlmService,
+    private val decisionRepo: MatchDecisionRepository
 ) {
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
     private val logger = org.slf4j.LoggerFactory.getLogger(ProposalService::class.java)
@@ -99,7 +100,11 @@ open class ProposalService(
             val alts: List<EnrichedAlt> = parseAlts(matchResult?.alternatives)
                 .filter { alt -> matchResult != null && alt.relaxations.all { it in matchResult.relaxations } }
 
-            val (selectedProduct, matchScore) = when (proposal.variant) {
+            // What a person decided holds in every variant.
+            val decision = decisionRepo.findByLineId(line.id)
+            val decided = decision?.productId?.let { productRepo.findById(it).orElse(null) }
+            val verdict = decided?.let { matching.check(line, listOf(it.id))[it.id] }
+            val (selectedProduct, matchScore) = if (decision != null) Pair(decided, verdict?.score?.toBigDecimal()) else when (proposal.variant) {
                 "PERFECT" -> Pair(matchResult?.product, matchResult?.score?.toBigDecimal())
                 "BEST_ACCEPTANCE" -> selectBestAcceptance(line, matchResult, alts)
                 "CHEAPEST" -> selectCheapest(matchResult, alts)
@@ -107,13 +112,14 @@ open class ProposalService(
             }
 
             val estimate = if (selectedProduct != null) {
-                computeEstimate(line, matchResult, selectedProduct, alts)
+                computeEstimate(line, matchResult, selectedProduct, alts, verdict)
             } else null
 
             proposalLineRepo.save(ProposalLine(
                 proposal = proposal,
                 line = line,
                 selectedProduct = selectedProduct,
+                isOverridden = decision != null && decided?.id != matchResult?.product?.id,
                 matchScore = matchScore,
                 acceptanceProbability = estimate?.probability?.toBigDecimal(),
                 llmReasoning = estimate?.reasoning

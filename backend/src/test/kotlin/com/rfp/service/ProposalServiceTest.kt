@@ -28,9 +28,11 @@ class ProposalServiceTest {
     private val productClass = ProductClass(id = 10L, name = "Multimeter")
     private val tender = Tender(id = 1L, userId = 1L, filename = "rfp.pdf", fileType = "pdf")
 
+    private val decisions = mockk<MatchDecisionRepository> { every { findByLineId(any()) } returns null }
+
     private fun service() = ProposalService(
         proposalRepo, proposalLineRepo, tenderRepo, tenderLineRepo,
-        matchResultRepo, productRepo, productPriceRepo, matching, llmService
+        matchResultRepo, productRepo, productPriceRepo, matching, llmService, decisions
     )
 
     @Test
@@ -150,5 +152,31 @@ class ProposalServiceTest {
         }) }
         // Scored by the matcher's own verdict.
         verify { proposalLineRepo.save(match { it.selectedProduct?.id == 7L && it.matchScore == BigDecimal(50) }) }
+    }
+
+    @Test
+    fun `what a person decided holds in every variant`() {
+        val line = TenderLine(id = 1L, tender = tender, rawText = "x", description = "x", productClass = productClass)
+        val open = line.copy(id = 2L)
+        val suggested = Product(id = 5L, supplier = supplier, name = "Suggested", source = "upload")
+        val chosen = Product(id = 6L, supplier = supplier, name = "Chosen", source = "upload")
+        every { tenderRepo.findById(1L) } returns java.util.Optional.of(tender)
+        every { tenderLineRepo.findByTenderId(1L) } returns listOf(line, open)
+        every { matchResultRepo.findByLineId(any()) } answers { MatchResult(id = 1L, line = line, product = suggested, matchType = "spec", score = 90, status = "matched") }
+        every { decisions.findByLineId(1L) } returns MatchDecision(lineId = 1L, outcome = "product", productId = 6L, userId = 1L)
+        every { decisions.findByLineId(2L) } returns MatchDecision(lineId = 2L, outcome = "no_bid", userId = 1L)
+        every { matching.check(line, listOf(6L)) } returns mapOf(6L to ComplianceVerdict(1L, 6L, listOf(AttributeResult("poles", "4", "3", Answer.DEVIATION, "wrong_value"))))
+        every { proposalRepo.deleteByTenderId(1L) } just Runs
+        every { productRepo.findById(6L) } returns java.util.Optional.of(chosen)
+        every { productPriceRepo.findById(any()) } returns java.util.Optional.empty()
+        every { proposalRepo.save(any()) } answers { firstArg<Proposal>().copy(id = 10L) }
+        val saved = mutableListOf<ProposalLine>()
+        every { proposalLineRepo.save(capture(saved)) } answers { firstArg() }
+        every { llmService.estimateAcceptance(any(), any(), any(), any(), any(), any(), any(), any()) } returns AcceptanceEstimate(probability = 40, reasoning = "r")
+
+        service().generateProposals(1L)
+        assertEquals(listOf(6L, 6L, 6L), saved.filter { it.line.id == 1L }.map { it.selectedProduct?.id })
+        assertTrue(saved.filter { it.line.id == 1L }.all { it.isOverridden && it.matchScore == BigDecimal(0) })
+        assertEquals(listOf(null, null, null), saved.filter { it.line.id == 2L }.map { it.selectedProduct })
     }
 }

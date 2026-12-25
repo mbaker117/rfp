@@ -27,6 +27,9 @@ data class AttributeResult(
     @get:JsonInclude(JsonInclude.Include.NON_DEFAULT) val informational: Boolean = false,
 )
 
+/** The words of a line that name a product: its number, its name, or a synonym somebody taught. */
+data class Named(val words: String, val byAlias: Boolean = false)
+
 /** M4's answer for one line and one product (§6.5, §13A). */
 @JsonPropertyOrder("line_id", "product_id", "attribute_results", "line_verdict")
 data class ComplianceVerdict(
@@ -77,8 +80,8 @@ open class ComplianceChecker(
     private val mapper = ObjectMapper()
 
     /** Verdicts for [productIds], which the match index must already hold; an unknown product is left out. */
-    /** [named]: the words of the line that name the product, which are then a requirement it meets or not. */
-    open fun check(tenantId: UUID, lineId: Long, requirements: List<Requirement>, productIds: Collection<Long>, named: String? = null): Map<Long, ComplianceVerdict> {
+    /** [named]: what in the line names the product, which is then a requirement it meets or not. */
+    open fun check(tenantId: UUID, lineId: Long, requirements: List<Requirement>, productIds: Collection<Long>, named: Named? = null): Map<Long, ComplianceVerdict> {
         val products = productRepo.findAllById(productIds)
         if (products.isEmpty()) return emptyMap()
         // A part number belongs to the product itself, not to its properties.
@@ -89,7 +92,14 @@ open class ComplianceChecker(
         return products.associate { p ->
             val stored = mapper.readTree(p.attributes)
             val identity = numbers.map { identity(MPN, it.stated.toString(), p.mpn) } +
-                listOfNotNull(named?.takeIf { numbers.isEmpty() }?.let { if (it.equals(p.mpn?.trim(), ignoreCase = true)) identity(MPN, it, p.mpn) else identity("name", it, p.name) })
+                listOfNotNull(named?.takeIf { numbers.isEmpty() }?.let {
+                    when {
+                        // A person said that these words mean this product.
+                        it.byAlias -> AttributeResult("name", it.words, p.name, Answer.COMPLIANT, provenance = "human")
+                        it.words.equals(p.mpn?.trim(), ignoreCase = true) -> identity(MPN, it.words, p.mpn)
+                        else -> identity("name", it.words, p.name)
+                    }
+                })
             val results = compared.mapIndexed { i, r ->
                 val txt = if (r.op == Requirement.BRAND) offered[p.id]?.get(Requirement.BRAND) else offered[p.id]?.get(r.name)
                 // The catalog's own spelling, unless what was compared is a correction of it.

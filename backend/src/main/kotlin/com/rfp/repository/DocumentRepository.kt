@@ -13,7 +13,8 @@ interface DocumentRepository : JpaRepository<Document, Long> {
     @Query(
         value = """SELECT (SELECT COUNT(*) FROM tender WHERE document_id = :id)
                         + (SELECT COUNT(*) FROM catalog_ingest WHERE document_id = :id)
-                        + (SELECT COUNT(*) FROM product_attribute WHERE source_document_id = :id)""",
+                        + (SELECT COUNT(*) FROM product_attribute WHERE source_document_id = :id)
+                        + (SELECT COUNT(*) FROM document_revision_file WHERE document_id = :id)""",
         nativeQuery = true,
     )
     fun countReferences(@Param("id") id: Long): Long

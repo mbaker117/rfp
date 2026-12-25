@@ -8,6 +8,7 @@ import com.rfp.service.MatchingEngineService
 import com.rfp.service.ReportService
 import com.rfp.service.TenderExtractionService
 import com.rfp.service.catalog.DocumentStore
+import com.rfp.service.documents.DocumentService
 import com.rfp.service.matching.Route
 import com.rfp.service.tender.ExtractionReportView
 import org.springframework.http.HttpStatus
@@ -56,6 +57,7 @@ open class RfpController(
     private val ruleRepo: MatchRuleRepository,
     private val decisionRepo: MatchDecisionRepository,
     private val productRepo: ProductRepository,
+    private val documents: DocumentService,
 ) {
     @PostMapping("/upload", consumes = ["multipart/form-data"])
     fun upload(
@@ -101,6 +103,7 @@ open class RfpController(
         val tender = tenderRepo.findById(id).orElseThrow { NoSuchElementException("Tender $id not found") }
         if (tender.userId != userId) return ResponseEntity.status(HttpStatus.FORBIDDEN).build()
 
+        val files = listOfNotNull(tender.documentId) + documents.fileIds(id)
         proposalRepo.findByTenderId(id).forEach { proposalLineRepo.deleteByProposalId(it.id) }
         proposalRepo.deleteByTenderId(id)
         matchResultRepo.deleteByLineTenderId(id)
@@ -108,10 +111,8 @@ open class RfpController(
         tenderLineRepo.deleteByTenderId(id)
         ruleRepo.deleteByScopeAndScopeRef("tender", id.toString())
         tenderRepo.deleteById(id)
-        tender.documentId?.let { documentId ->
-            tenderRepo.flush()      // so that the deleted tender no longer counts as a user of the file
-            documentStore.removeIfUnused(documentId)
-        }
+        tenderRepo.flush()      // so that the deleted tender no longer counts as a user of its files
+        files.forEach(documentStore::removeIfUnused)
         return ResponseEntity.noContent().build()
     }
 
@@ -208,7 +209,7 @@ open class RfpController(
         if (tender.userId != userId) return ResponseEntity.status(HttpStatus.FORBIDDEN).build()
         return when (format.lowercase()) {
             "xlsx" -> ResponseEntity.ok()
-                .header("Content-Disposition", "attachment; filename=report-$id.xlsx")
+                .header("Content-Disposition", "attachment; filename=quote-$id.xlsx")
                 .header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
                 .body(reportService.exportXlsx(id, proposalId))
             "pdf" -> ResponseEntity.ok()

@@ -35,5 +35,5 @@ data class Document(
     val storageUri: String,
     val createdAt: Instant = Instant.now(),
 ) {
-    enum class Kind { CATALOG, PRICE_LIST, DATASHEET, FEED, TENDER, OTHER }
+    enum class Kind { CATALOG, PRICE_LIST, DATASHEET, FEED, TENDER, OTHER, /** Made here from a tender. */ OUTPUT }
 }

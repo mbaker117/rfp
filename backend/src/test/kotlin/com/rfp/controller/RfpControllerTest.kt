@@ -45,6 +45,7 @@ class RfpControllerTest {
     @MockkBean lateinit var tenderSupplierRepo: TenderSupplierRepository
     @MockkBean lateinit var supplierRepo: SupplierRepository
     @MockkBean lateinit var documentStore: com.rfp.service.catalog.DocumentStore
+    @MockkBean(relaxed = true) lateinit var documents: com.rfp.service.documents.DocumentService
     @MockkBean lateinit var jwtUtil: JwtUtil
     @MockkBean(relaxed = true) lateinit var ruleRepo: com.rfp.repository.MatchRuleRepository
     @MockkBean(relaxed = true) lateinit var decisionRepo: com.rfp.repository.MatchDecisionRepository
@@ -100,7 +101,7 @@ class RfpControllerTest {
 
         mvc.perform(get("/rfp/1/report/export").param("format", "xlsx"))
             .andExpect(status().isOk)
-            .andExpect(header().string("Content-Disposition", "attachment; filename=report-1.xlsx"))
+            .andExpect(header().string("Content-Disposition", "attachment; filename=quote-1.xlsx"))
             .andExpect(header().string("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
     }
 
@@ -158,6 +159,7 @@ class RfpControllerTest {
     @Test
     @WithMockUser(username = "1")
     fun `DELETE rfp returns 204 for owner`() {
+        every { tenderRepo.flush() } just Runs
         every { tenderRepo.findById(1L) } returns Optional.of(tender)
         every { proposalRepo.findByTenderId(1L) } returns emptyList()
         every { proposalLineRepo.deleteByProposalId(any()) } just Runs

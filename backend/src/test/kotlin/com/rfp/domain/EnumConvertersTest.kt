@@ -33,7 +33,7 @@ class EnumConvertersTest {
         assertThat(ClassAlias.Source.entries.map { alias.convertToDatabaseColumn(it) })
             .containsExactlyInAnyOrderElementsOf(allowed("V20__class_embedding.sql", "source"))
         assertThat(Document.Kind.entries.map { kind.convertToDatabaseColumn(it) })
-            .containsExactlyInAnyOrderElementsOf(allowed("V32__tender_documents.sql", "kind"))
+            .containsExactlyInAnyOrderElementsOf(allowed("V35__document_templates.sql", "kind"))
     }
 
     @Test

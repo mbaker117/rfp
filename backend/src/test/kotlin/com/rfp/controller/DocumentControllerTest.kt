@@ -22,13 +22,14 @@ import org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers.*
 import java.util.Optional
 
-@WebMvcTest(DocumentController::class)
+@WebMvcTest(DocumentController::class, DocumentTemplateController::class)
 @Import(SecurityConfig::class)
 class DocumentControllerTest {
     @Autowired lateinit var mvc: MockMvc
     @MockkBean lateinit var tenderRepo: TenderRepository
     @MockkBean lateinit var documents: DocumentService
     @MockkBean lateinit var datasheets: DatasheetService
+    @MockkBean lateinit var templates: TemplateService
     @MockkBean lateinit var jwtUtil: JwtUtil
 
     private val mine = Tender(id = 1L, userId = 1L, filename = "a", fileType = "pdf", status = "done")
@@ -82,5 +83,22 @@ class DocumentControllerTest {
     fun `a missing source is told, not hidden`() {
         every { documents.prepare(mine, 1L) } throws MissingSourceException("The file a.pdf is missing from the document store")
         mvc.perform(post("/rfp/1/documents/revisions")).andExpect(status().isConflict).andExpect(jsonPath("$.error").value("The file a.pdf is missing from the document store"))
+    }
+
+    @Test
+    @WithMockUser(username = "1")
+    fun `an ordinary user cannot change the templates everybody uses`() {
+        listOf(get("/admin/document-templates"), multipart("/admin/document-templates/letter/en").file("file", byteArrayOf(1)), delete("/admin/document-templates/1")).forEach { mvc.perform(it).andExpect(status().isForbidden) }
+        verify { templates wasNot Called }
+    }
+
+    @Test
+    @WithMockUser(username = "1", roles = ["ADMIN"])
+    fun `an admin is told everything that is wrong with a template`() {
+        every { templates.upload(TemplateContract.QUOTE, "ar", any(), 1L) } throws TemplateException(listOf("One.", "Two."))
+        mvc.perform(multipart("/admin/document-templates/quote/ar").file("file", byteArrayOf(1))).andExpect(status().isBadRequest).andExpect(jsonPath("$.problems.length()").value(2)).andExpect(jsonPath("$.error").value("One. Two."))
+        mvc.perform(multipart("/admin/document-templates/pack/ar").file("file", byteArrayOf(1))).andExpect(status().isNotFound)
+        mvc.perform(get("/admin/document-templates/sample/letter/en")).andExpect(status().isOk).andExpect(header().string("Content-Disposition", "attachment; filename=template-en-cover-letter.docx"))
+        mvc.perform(get("/admin/document-templates/sample/letter/fr")).andExpect(status().isBadRequest)
     }
 }

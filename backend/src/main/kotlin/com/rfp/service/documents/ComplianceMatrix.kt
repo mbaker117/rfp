@@ -21,6 +21,14 @@ object ComplianceMatrix {
         else -> line.results.map { Entry(w.label(it), it.required, it.offered ?: "-", it.verdict, w.verdict(it.verdict), w.remark(it), w.source(it.source)) }
     }
 
+    /** The same rows for a company's own template. */
+    internal fun values(d: Dossier, w: Wording): List<Map<String, Any?>> = d.lines.flatMap { line ->
+        entries(line, w).map { e ->
+            mapOf("item" to line.lineNo, "description" to line.description, "product" to w.outcome(line), "requirement" to e.label, "required" to e.required, "offered" to e.offered,
+                "verdict" to e.verdictText, "remark" to e.remark, "source" to e.source)
+        }
+    }
+
     fun xlsx(d: Dossier, issue: Issue): ByteArray {
         val w = Wording(d.project.language, d.project.digits)
         XSSFWorkbook().use { wb ->

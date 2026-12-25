@@ -95,25 +95,33 @@ object QuoteWorkbook {
         }
     }
 
-    private fun write(row: Row, line: DossierLine, w: Wording, styles: Styles) {
-        fun put(c: Col, value: String, style: CellStyle = styles.text) { row.createCell(c.ordinal).apply { setCellValue(value.take(MAX_CELL)); cellStyle = style } }
-        put(Col.ITEM, line.lineNo)
-        put(Col.DESCRIPTION, line.description)
+    /** What the quote says about a line; also what a company's own template can ask for. */
+    internal fun values(line: DossierLine, w: Wording): Map<String, Any?> = mapOf(
+        "item" to line.lineNo, "description" to line.description,
         // Left empty when the tender states none: a zero would look like an answer.
-        row.createCell(Col.QTY.ordinal).apply { line.qty?.let { setCellValue(it.toDouble()) }; cellStyle = styles.quantity }
-        put(Col.UNIT, line.unit.orEmpty())
-        put(Col.MPN, line.product?.let { listOfNotNull(it.make, it.mpn).joinToString(" ") }.orEmpty())
-        put(Col.PRODUCT, line.product?.name ?: w.outcome(line))
-        put(Col.VERDICT, w.verdict(line.verdict), styles.verdict(line.verdict))
-        put(Col.DEVIATIONS, if (line.product == null) w.reason(line.reason).takeIf { line.outcome == Outcome.NOT_FOUND }.orEmpty() else open(line, w))
-        put(Col.ALTERNATES, line.alternates.joinToString("\n") { a -> listOfNotNull(a.mpn, a.name).joinToString(" ") + (a.verdict?.let { " (${w.verdict(it)})" } ?: "") })
-        row.createCell(Col.PRICE.ordinal).cellStyle = styles.price
-        val (qty, price) = listOf(Col.QTY, Col.PRICE).map { CellReference(row.rowNum, it.ordinal).formatAsString() }
-        row.createCell(Col.TOTAL.ordinal).apply { cellFormula = "IF(OR($price=\"\",$qty=\"\"),\"\",$qty*$price)"; cellStyle = styles.money }
-        put(Col.DECISION, if (!line.decided) "" else when (line.outcome) { Outcome.PRODUCT -> w["decision.offer"]; Outcome.NO_BID -> w["decision.no_bid"]; Outcome.NOT_FOUND -> "" })
-        put(Col.ALSO, line.accessories.joinToString("\n") { w.accessory(it) })
-        put(Col.FLAGS, flags(line).joinToString("\n") { w["flag.$it"] })
-        put(Col.PRINTED, line.rawText)
+        "qty" to (line.qty ?: ""), "unit" to line.unit.orEmpty(),
+        "make_mpn" to line.product?.let { listOfNotNull(it.make, it.mpn).joinToString(" ") }.orEmpty(), "product" to (line.product?.name ?: w.outcome(line)),
+        "verdict" to w.verdict(line.verdict),
+        "deviations" to if (line.product == null) w.reason(line.reason).takeIf { line.outcome == Outcome.NOT_FOUND }.orEmpty() else open(line, w),
+        "alternates" to line.alternates.joinToString("\n") { a -> listOfNotNull(a.mpn, a.name).joinToString(" ") + (a.verdict?.let { " (${w.verdict(it)})" } ?: "") },
+        "decision" to if (!line.decided) "" else when (line.outcome) { Outcome.PRODUCT -> w["decision.offer"]; Outcome.NO_BID -> w["decision.no_bid"]; Outcome.NOT_FOUND -> "" },
+        "also_needed" to line.accessories.joinToString("\n") { w.accessory(it) }, "flags" to flags(line).joinToString("\n") { w["flag.$it"] }, "as_printed" to line.rawText,
+    )
+
+    private fun write(row: Row, line: DossierLine, w: Wording, styles: Styles) {
+        val values = values(line, w)
+        Col.entries.forEach { c ->
+            val cell = row.createCell(c.ordinal).apply { cellStyle = styles.text }
+            when (c) {
+                Col.QTY -> { line.qty?.let { cell.setCellValue(it.toDouble()) }; cell.cellStyle = styles.quantity }
+                Col.PRICE -> cell.cellStyle = styles.price
+                Col.TOTAL -> {
+                    val (qty, price) = listOf(Col.QTY, Col.PRICE).map { CellReference(row.rowNum, it.ordinal).formatAsString() }
+                    cell.cellFormula = "IF(OR($price=\"\",$qty=\"\"),\"\",$qty*$price)"; cell.cellStyle = styles.money
+                }
+                else -> { cell.setCellValue(values.getValue(c.key).toString().take(MAX_CELL)); if (c == Col.VERDICT) cell.cellStyle = styles.verdict(line.verdict) }
+            }
+        }
     }
 
     private fun open(line: DossierLine, w: Wording): String =

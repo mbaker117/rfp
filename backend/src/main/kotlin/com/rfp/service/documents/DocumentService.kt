@@ -32,7 +32,7 @@ data class SetupBody(
 data class RevisionDto(val id: Long, val revision: Int, val draft: Boolean, val createdAt: Instant, val files: List<String>)
 
 /** An offered product and the pages that will show it. */
-data class SheetDto(val productId: Long, val lines: List<String>, val name: String, val mpn: String?, val sheets: List<CutSheet>)
+data class SheetDto(val productId: Long, val lines: List<String>, val name: String, val mpn: String?, val sheets: List<CutSheet>, /** Attached for this tender, not shared by an admin. */ val own: Boolean)
 
 /** [source]: who wrote it, `model`, `standard` or `human`. [current]: false when what it speaks of has changed. */
 data class LetterDto(val body: String, val source: String, val approved: Boolean, val current: Boolean)
@@ -66,10 +66,11 @@ open class DocumentService(
         val dossier = if (tender.status == DONE) assembler.submission(tender, setup) else null
         val revisions = revisionRepo.findByTenderIdOrderByRevisionDesc(tender.id)
         val files = fileRepo.findByRevisionIdIn(revisions.map { it.id }).groupBy { it.revisionId }
+        val attachedHere = sheetRepo.findByTenderId(tender.id).map { it.productId }.toSet()
         return DocumentsDto(
             setup.run { SetupBody(projectName, projectRef, bidder, signatory, language, digits, catalogPages) },
             letterRepo.findById(tender.id).orElse(null)?.let { LetterDto(it.body, it.source, it.approvedAt != null, dossier?.letter?.current ?: false) }, dossier?.blockers().orEmpty(), dossier?.lines?.size ?: 0,
-            dossier?.lines.orEmpty().filter { it.product != null }.groupBy { it.product!!.id }.values.map { own -> own[0].run { SheetDto(product!!.id, own.map { it.lineNo }, product.name, product.mpn, sheets) } },
+            dossier?.lines.orEmpty().filter { it.product != null }.groupBy { it.product!!.id }.values.map { own -> own[0].run { SheetDto(product!!.id, own.map { it.lineNo }, product.name, product.mpn, sheets, product.id in attachedHere) } },
             revisions.map { dto(it, files[it.id].orEmpty()) },
             upToDate = dossier != null && revisions.firstOrNull()?.inputHash == dossier.hash(),
         )
@@ -162,11 +163,16 @@ open class DocumentService(
 
     internal fun render(s: Snapshot): Map<DocumentKind, ByteArray> {
         val pack = SubmittalPack.render(s.dossier, s.issue, store::bytesOf)
+        fun own(contract: TemplateContract, builtIn: (Dossier, Issue) -> ByteArray): Pair<DocumentKind, ByteArray> {
+            val template = s.dossier.templates.firstOrNull { it.kind == contract.code } ?: return contract.kind to builtIn(s.dossier, s.issue)
+            val bytes = store.bytesOf(template.documentId) ?: throw MissingSourceException("The template ${template.name} is missing from the document store")
+            return contract.kind to Templates.fill(contract, bytes, s.dossier, s.issue)
+        }
         return listOfNotNull(
-            s.dossier.letter?.let { DocumentKind.LETTER to LetterDocument.docx(s.dossier, s.issue) },
-            DocumentKind.QUOTE to QuoteWorkbook.render(s.dossier, s.issue),
-            DocumentKind.MATRIX_XLSX to ComplianceMatrix.xlsx(s.dossier, s.issue),
-            DocumentKind.MATRIX_DOCX to ComplianceMatrix.docx(s.dossier, s.issue),
+            s.dossier.letter?.let { own(TemplateContract.LETTER, LetterDocument::docx) },
+            own(TemplateContract.QUOTE, QuoteWorkbook::render),
+            own(TemplateContract.MATRIX_XLSX, ComplianceMatrix::xlsx),
+            own(TemplateContract.MATRIX_DOCX, ComplianceMatrix::docx),
             DocumentKind.PACK to pack.bytes,
             DocumentKind.TRAIL to SourceTrail.json(s.dossier, s.issue, pack.sheetPages),
         ).toMap()

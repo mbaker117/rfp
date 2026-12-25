@@ -25,13 +25,20 @@ open class DossierAssembler(
     private val matching: MatchingEngineService,
     private val sheetRepo: ProductDatasheetRepository,
     private val letterRepo: DocumentLetterRepository,
+    private val templateRepo: DocumentTemplateRepository,
 ) {
     private val mapper = ObjectMapper()
 
     /** For a client, with the cover letter. */
     @Transactional
     open fun submission(tender: Tender, setup: DocumentSetup): Dossier = assemble(tender, setup).copy(submission = true).let { d ->
-        d.copy(letter = letterRepo.findById(tender.id).orElse(null)?.inDossier(LetterFacts.of(d)))
+        d.copy(letter = letterRepo.findById(tender.id).orElse(null)?.inDossier(LetterFacts.of(d)), templates = templates(setup.language))
+    }
+
+    private fun templates(language: String): List<TemplateRef> {
+        val chosen = templateRepo.findByActiveTrueOrderByKindAscLanguageAsc().filter { it.language == language }
+        val files = documents(chosen.map { it.documentId })
+        return chosen.map { TemplateRef(it.kind, it.documentId, it.name, files.getValue(it.documentId).fileHash) }
     }
 
     /** A working paper. [chosen]: another choice of product per line, such as a proposal variant's; null for a line it leaves empty. */

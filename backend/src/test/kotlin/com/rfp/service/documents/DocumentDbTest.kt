@@ -37,18 +37,20 @@ class DocumentDbTest(
     @Autowired val users: AppUserRepository, @Autowired val tenders: TenderRepository, @Autowired val lines: TenderLineRepository, @Autowired val suppliers: SupplierRepository,
     @Autowired val products: ProductRepository, @Autowired val classes: ProductClassRepository, @Autowired val defs: AttributeDefRepository, @Autowired val attributes: ProductAttributeRepository,
     @Autowired val results: MatchResultRepository, @Autowired val decisions: MatchDecisionRepository, @Autowired val documents: DocumentRepository, @Autowired val setups: DocumentSetupRepository,
-    @Autowired val revisions: DocumentRevisionRepository, @Autowired val files: DocumentRevisionFileRepository, @Autowired val audit: AuditEventRepository, @Autowired val sheets: ProductDatasheetRepository, @Autowired val letters: DocumentLetterRepository,
+    @Autowired val revisions: DocumentRevisionRepository, @Autowired val files: DocumentRevisionFileRepository, @Autowired val audit: AuditEventRepository, @Autowired val sheets: ProductDatasheetRepository, @Autowired val letters: DocumentLetterRepository, @Autowired val templates: DocumentTemplateRepository,
     @Autowired val em: EntityManager, @Autowired val jdbc: JdbcTemplate,
 ) {
     @TempDir lateinit var dir: Path
     private val json = ObjectMapper()
     private val matching = mockk<MatchingEngineService>()
     private val store by lazy { DocumentStore(documents, dir.toString()) }
-    private val service by lazy { DocumentService(DossierAssembler(lines, results, decisions, products, attributes, defs, documents, matching, sheets, letters), setups, revisions, files, tenders, store, sheets, letters, LetterWriter(llm), AuditLog(audit)) }
+    private val service by lazy { DocumentService(DossierAssembler(lines, results, decisions, products, attributes, defs, documents, matching, sheets, letters, templates), setups, revisions, files, tenders, store, sheets, letters, LetterWriter(llm), AuditLog(audit)) }
     private val llm = mockk<com.rfp.service.LlmService> {
         every { withTender(any(), any(), any<() -> Any>()) } answers { thirdArg<() -> Any>()() }
         every { draftCoverLetter(any(), any()) } throws com.rfp.service.LlmException("no model")
     }
+
+    private val templateService by lazy { TemplateService(templates, store, AuditLog(audit)) }
 
     private fun approve() { service.saveLetter(tender, LetterBody("We submit our offer.", approve = true), user.id); em.flush() }
     private val datasheets by lazy { DatasheetService(sheets, store, AuditLog(audit)) }
@@ -216,6 +218,7 @@ class DocumentDbTest(
         datasheets.detach(tender, offered("alpha").id, user.id)
         em.flush()
         assertThat(shown("alpha").single().file).isEqualTo("all.pdf")
+        assertThat(service.overview(tender).products.single().own).isFalse()
         assertThatThrownBy { datasheets.detach(tender, offered("alpha").id, user.id) }.isInstanceOf(NoSuchElementException::class.java)
     }
 
@@ -281,5 +284,33 @@ class DocumentDbTest(
         line("1", product("a"))
         val sheet = org.apache.poi.xssf.usermodel.XSSFWorkbook(service.quote(tender).inputStream()).getSheetAt(0)
         assertThat(sheet.map { it.getCell(0)?.toString().orEmpty() }).noneMatch { it.contains("DRAFT") || it.contains("letter") }
+    }
+
+    @Test
+    fun `the company's own template is used in its language, and a revision remembers which`() {
+        line("1", product("a"))
+        approve()
+        val before = service.prepare(tender, user.id)
+        fun words(revision: Int) = org.apache.poi.xwpf.usermodel.XWPFDocument(service.file(tender, revision, DocumentKind.LETTER).bytes.inputStream()).use { doc -> doc.paragraphs.map { it.text } }
+        assertThat(words(1)).contains("Yours faithfully,")
+
+        fun template(text: String) = UploadedSheet("ours.docx", org.apache.poi.xwpf.usermodel.XWPFDocument().use { doc -> doc.createParagraph().createRun().setText(text); java.io.ByteArrayOutputStream().also(doc::write).toByteArray() })
+        assertThatThrownBy { templateService.upload(TemplateContract.LETTER, "en", template("no placeholders"), user.id) }.isInstanceOf(TemplateException::class.java)
+        templateService.upload(TemplateContract.LETTER, "ar", template("AR {{draft}}{{letter}}"), user.id)
+        em.flush()
+        assertThat(service.overview(tender).upToDate).describedAs("a template for the other language changes nothing").isTrue()
+
+        val first = templateService.upload(TemplateContract.LETTER, "en", template("OURS {{draft}}{{letter}}"), user.id)
+        val second = templateService.upload(TemplateContract.LETTER, "en", template("NEWER {{draft}}{{letter}}"), user.id)
+        em.flush()
+        assertThat(templateService.inUse().map { it.id }).contains(second.id).doesNotContain(first.id)
+        assertThat(service.prepare(tender, user.id).revision).isEqualTo(before.revision + 1)
+        assertThat(words(2)).containsExactly("NEWER We submit our offer.")
+        assertThat(words(1)).contains("Yours faithfully,")
+
+        templateService.remove(second.id, user.id)
+        em.flush()
+        assertThat(service.prepare(tender, user.id).revision).isEqualTo(3)
+        assertThat(words(3)).isEqualTo(words(1).map { it })
     }
 }

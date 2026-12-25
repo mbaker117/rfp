@@ -1,4 +1,4 @@
-import type { TenderDocuments, DocumentSetup, DocumentRevision, SheetReport, DocumentTemplates, Supplier, RfpReport, AdminUser, AdminProduct, AdminTender, PageResult, IngestRecord, Proposal, ProductSearchResult, CrawlRunSummary, CrawlRunDetail, TenderSummary, ReviewQueue, RefreshOverview, EditionGroup, TenderReview, ReviewLine, LineEdit, Decision, DecisionDetails, DecisionResult, Learned, MatchAlias, MatchQuality, MatchRule, RuleDraft } from './types';
+import type { TenderDocuments, DocumentSetup, DocumentRevision, SheetReport, DocumentTemplates, Supplier, RfpReport, AdminUser, AdminProduct, AdminTender, PageResult, IngestRecord, Proposal, ProductSearchResult, CrawlRunSummary, CrawlRunDetail, TenderSummary, ReviewQueue, RefreshOverview, EditionGroup, LlmCost, TenderReview, ReviewLine, LineEdit, Decision, DecisionDetails, DecisionResult, Learned, MatchAlias, MatchQuality, MatchRule, RuleDraft } from './types';
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
 
@@ -304,6 +304,11 @@ export const api = {
       });
       if (!res.ok) throw await apiError(res);
     },
+  },
+
+  /** What the models cost. Admins only. */
+  async llmCost(days: number, token: string): Promise<LlmCost> {
+    return json<LlmCost>(await fetch(`${BASE}/admin/llm-cost?days=${days}`, { headers: authHeaders(token) }));
   },
 
   /** New editions of catalogs, and how old the live ones are. Admins only. */

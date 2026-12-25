@@ -48,8 +48,8 @@ class LlmTelemetryTest {
         assertThat(call.inputTokens).isEqualTo(7_000)
         assertThat(call.outputTokens).isEqualTo(15_000)
         assertThat(call.cachedTokens).isEqualTo(200)
-        // 7,000 × $0.30/M + 15,000 × $1.20/M = $0.0021 + $0.018
-        assertThat(call.costUsd).isEqualByComparingTo(BigDecimal("0.020100"))
+        // 7,000 × $0.30/M + 15,000 × $1.20/M = $0.0021 + $0.018, and the 200 cached ones at the full rate, since no other is configured
+        assertThat(call.costUsd).isEqualByComparingTo(BigDecimal("0.020160"))
         assertThat(call.failed).isFalse()
     }
 
@@ -99,6 +99,29 @@ class LlmTelemetryTest {
 
         assertThat(recorded.single().costUsd).isNull()
         assertThat(recorded.single().inputTokens).isEqualTo(7_000)
+    }
+
+    @Test
+    fun `cached input, cache writes and batches have their own rates`() {
+        val prices = ModelPricing().apply { prices = mapOf("sonnet" to "2/10/0.10", "broken" to "2/x") }
+        val million = 1_000_000
+        assertThat(prices.costUsd("sonnet", million, million, cacheReads = million, cacheWrites = million)).isEqualByComparingTo("14.6")     // 2 + 10 + 0.10 + 2.50
+        assertThat(prices.costUsd("sonnet", million, million, cacheReads = million, cacheWrites = million, batch = true)).isEqualByComparingTo("7.3")
+        assertThat(prices.costUsd("broken", 1, 1)).isNull()
+    }
+
+    @Test
+    fun `only tasks asked again and again keep their instructions in the cache`() {
+        val kept = mutableListOf<String>()
+        val client = object : LlmClient, PromptCaching {
+            override fun call(systemPrompt: String, userMessage: String) = "{}"
+            override fun callCaching(systemPrompt: String, userMessage: String, image: LlmImage?) = LlmResponse("{}", false, 10, 5, 1_000, 200).also { kept += systemPrompt }
+        }
+        val service = LlmService(client, null, router())
+        service.readTenderWindow("window", "rows")
+        service.draftCoverLetter("letter", "facts")
+        assertThat(kept).containsExactly("window")
+        assertThat(recorded.first().let { it.cachedTokens to it.cacheWriteTokens }).isEqualTo(1_000 to 200)
     }
 
     @Test

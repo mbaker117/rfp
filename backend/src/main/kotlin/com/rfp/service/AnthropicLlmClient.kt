@@ -1,5 +1,6 @@
 package com.rfp.service
 
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -19,7 +20,7 @@ class AnthropicLlmClient(
     @Value("\${rfp.llm.model:}") model: String,
     @Value("\${rfp.llm.base-url:https://api.anthropic.com/v1/}") val baseUrl: String = "https://api.anthropic.com/v1/",
     @Value("\${rfp.llm.max-tokens:16000}") val maxTokens: Int = 16000
-) : LlmClient {
+) : LlmClient, PromptCaching {
 
     // Non-streaming: nothing arrives until the whole answer is generated, so the read timeout
     // must cover a full max-tokens response.
@@ -39,12 +40,17 @@ class AnthropicLlmClient(
     private val effectiveBaseUrl = baseUrl.ifBlank { "https://api.anthropic.com/v1/" }
 
     /**
-     * Claude 5 models reject sampling parameters and think by default; thinking would spend the whole output
-     * budget before any of the answer is written. The first rejection switches this client to their shape —
-     * no temperature, thinking off — for the rest of its life, so a new model needs no code change here.
+     * What a request may contain differs by model, and each rejection says which it is:
+     * - [CLASSIC]: temperature 0.
+     * - [NO_THINKING]: a model that rejects sampling parameters thinks by default, and thinking would spend the whole
+     *   output budget before any of the answer is written.
+     * - [LOW_EFFORT]: the newest models refuse to have thinking switched off; effort is what keeps it short.
      */
+    private enum class Shape { CLASSIC, NO_THINKING, LOW_EFFORT }
+
+    /** Learned from the first rejection and kept for the client's life, so a new model needs no code change here. */
     @Volatile
-    private var claude5 = false
+    private var shape = Shape.CLASSIC
 
     override fun call(systemPrompt: String, userMessage: String): String = callDetailed(systemPrompt, userMessage).text
 
@@ -52,29 +58,37 @@ class AnthropicLlmClient(
 
     override fun callDetailed(systemPrompt: String, userMessage: String): LlmResponse = ask(systemPrompt, userMessage)
 
-    override fun callWithImage(systemPrompt: String, userMessage: String, image: LlmImage): LlmResponse = ask(systemPrompt, listOf(
+    override fun callWithImage(systemPrompt: String, userMessage: String, image: LlmImage): LlmResponse = ask(systemPrompt, content(userMessage, image))
+
+    override fun callCaching(systemPrompt: String, userMessage: String, image: LlmImage?): LlmResponse =
+        ask(listOf(mapOf("type" to "text", "text" to systemPrompt, "cache_control" to mapOf("type" to "ephemeral"))), if (image == null) userMessage else content(userMessage, image))
+
+    private fun content(text: String, image: LlmImage) = listOf(
         mapOf("type" to "image", "source" to mapOf("type" to "base64", "media_type" to image.mediaType, "data" to image.base64())),
-        mapOf("type" to "text", "text" to userMessage),
-    ))
+        mapOf("type" to "text", "text" to text),
+    )
 
-    private fun ask(systemPrompt: String, content: Any): LlmResponse =
-        try {
-            post(systemPrompt, content)
-        } catch (e: LlmException) {
-            if (claude5 || e.message?.contains("`temperature` is deprecated") != true) throw e
-            log.info("Model '{}' rejects temperature; switching to Claude 5 request shape (thinking off)", model)
-            claude5 = true
-            post(systemPrompt, content)
+    private fun ask(system: Any, content: Any): LlmResponse {
+        while (true) {
+            val tried = shape
+            try {
+                return post(system, content, tried)
+            } catch (e: LlmException) {
+                shape = after(tried, e.message.orEmpty()) ?: throw e
+                log.info("Model '{}' rejects the request's shape; switching to {}", model, shape)
+            }
         }
+    }
 
-    private fun post(systemPrompt: String, content: Any): LlmResponse {
-        val body = mapper.writeValueAsString(buildMap<String, Any> {
-            put("model", model)
-            put("max_tokens", maxTokens)
-            if (claude5) put("thinking", mapOf("type" to "disabled")) else put("temperature", 0)
-            put("system", systemPrompt)
-            put("messages", listOf(mapOf("role" to "user", "content" to content)))
-        })
+    private fun after(tried: Shape, error: String): Shape? = when {
+        !error.startsWith("LLM API error 400") -> null
+        tried == Shape.CLASSIC && "`temperature`" in error -> Shape.NO_THINKING
+        tried == Shape.NO_THINKING && "thinking" in error -> Shape.LOW_EFFORT
+        else -> null
+    }
+
+    private fun post(system: Any, content: Any, shape: Shape): LlmResponse {
+        val body = mapper.writeValueAsString(params(system, content, shape))
         val request = Request.Builder()
             .url("${effectiveBaseUrl}messages")
             .post(body.toRequestBody("application/json".toMediaType()))
@@ -83,19 +97,35 @@ class AnthropicLlmClient(
             .build()
         return client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw llmHttpError(response.code, response.body?.string(), mapper)
-            val json = mapper.readTree(response.body!!.string())
-            // The text block is not always first: a thinking block can precede it.
-            val text = json["content"]?.firstOrNull { it["type"]?.asText() == "text" }?.get("text")?.asText()
-                ?: throw LlmException("Empty LLM response")
-            val usage = json["usage"]
-            LlmResponse(
-                text,
-                truncated = json["stop_reason"]?.asText() == "max_tokens",
-                inputTokens = usage?.get("input_tokens")?.asInt(),
-                outputTokens = usage?.get("output_tokens")?.asInt(),
-                cachedTokens = usage?.get("cache_read_input_tokens")?.asInt()
-            )
+            answer(mapper.readTree(response.body!!.string()))
         }
+    }
+
+    private fun params(system: Any, content: Any, shape: Shape): Map<String, Any> = buildMap {
+        put("model", model)
+        put("max_tokens", maxTokens)
+        when (shape) {
+            Shape.CLASSIC -> put("temperature", 0)
+            Shape.NO_THINKING -> put("thinking", mapOf("type" to "disabled"))
+            Shape.LOW_EFFORT -> put("output_config", mapOf("effort" to "low"))
+        }
+        put("system", system)
+        put("messages", listOf(mapOf("role" to "user", "content" to content)))
+    }
+
+    private fun answer(message: JsonNode): LlmResponse {
+        // The text block is not always first: a thinking block can precede it.
+        val text = message["content"]?.firstOrNull { it["type"]?.asText() == "text" }?.get("text")?.asText()
+            ?: throw LlmException("Empty LLM response")
+        val usage = message["usage"]
+        return LlmResponse(
+            text,
+            truncated = message["stop_reason"]?.asText() == "max_tokens",
+            inputTokens = usage?.get("input_tokens")?.asInt(),
+            outputTokens = usage?.get("output_tokens")?.asInt(),
+            cachedTokens = usage?.get("cache_read_input_tokens")?.asInt(),
+            cacheWriteTokens = usage?.get("cache_creation_input_tokens")?.asInt(),
+        )
     }
 
     private companion object {

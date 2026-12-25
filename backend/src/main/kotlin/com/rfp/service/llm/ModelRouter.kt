@@ -7,6 +7,7 @@ import com.rfp.service.LlmException
 import com.rfp.service.LlmImage
 import com.rfp.service.LlmResponse
 import com.rfp.service.ModelPricing
+import com.rfp.service.PromptCaching
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Component
@@ -85,7 +86,8 @@ class ModelRouter(
                 budget?.check(budgetGuard)        // before the attempt: an exhausted run buys nothing more
                 try {
                     return record(task, client, promptVersion, tenderId, ingestId) {
-                        if (image == null) client.callDetailed(systemPrompt, userMessage)
+                        if (client is PromptCaching && task in REPEATED) client.callCaching(systemPrompt, userMessage, image)
+                        else if (image == null) client.callDetailed(systemPrompt, userMessage)
                         else client.callWithImage(systemPrompt, userMessage, image)
                     }
                 } catch (e: Exception) {
@@ -209,7 +211,8 @@ class ModelRouter(
                     inputTokens = inTokens,
                     outputTokens = outTokens,
                     cachedTokens = response?.cachedTokens ?: 0,
-                    costUsd = pricing?.costUsd(model, inTokens, outTokens),
+                    cacheWriteTokens = response?.cacheWriteTokens ?: 0,
+                    costUsd = pricing?.costUsd(model, inTokens, outTokens, response?.cachedTokens ?: 0, response?.cacheWriteTokens ?: 0),
                     latencyMs = ms.toInt(),
                     truncated = response?.truncated ?: false,
                     failed = error != null,
@@ -225,6 +228,11 @@ class ModelRouter(
 
     private companion object {
         val HTTP_CODE = Regex("(?:error|HTTP)\\s+(\\d{3})", RegexOption.IGNORE_CASE)
+        /**
+         * Tasks asked many times in a row with the same instructions, so that the provider's prompt cache pays (§8.1).
+         * A task asked once would only pay the surcharge. Prompts too short to be kept cost nothing extra.
+         */
+        val REPEATED = setOf("parse_catalog_chunk", "parse_tender_lines", "verify_tender_fields", "transcribe_tender_page", "rerank_products")
         val RETRYABLE_CODES = setOf(408, 409, 425, 429)
     }
 }

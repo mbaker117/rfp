@@ -117,6 +117,12 @@
             <artifactId>poi-scratchpad</artifactId>
             <version>5.2.5</version>
         </dependency>
+        <!-- Joins Arabic letters and orders mixed text for PDFs, which have no notion of either. -->
+        <dependency>
+            <groupId>com.ibm.icu</groupId>
+            <artifactId>icu4j</artifactId>
+            <version>74.2</version>
+        </dependency>
 
         <!-- Playwright -->
         <dependency>

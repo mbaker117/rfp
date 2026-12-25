@@ -23,6 +23,7 @@ open class DossierAssembler(
     private val defRepo: AttributeDefRepository,
     private val documentRepo: DocumentRepository,
     private val matching: MatchingEngineService,
+    private val sheetRepo: ProductDatasheetRepository,
 ) {
     private val mapper = ObjectMapper()
 
@@ -41,6 +42,8 @@ open class DossierAssembler(
         }
         val products = productRepo.findAllById(picks.values.filterNotNull().distinct()).associateBy { it.id }
         val sources = Sources(products.keys)
+        val sheets = sheetRepo.findFor(products.keys, tender.id).sortedBy { it.tenderId != null }.associateBy { it.productId }     // the tender's own comes last and wins
+        val sheetFiles = documents(sheets.values.map { it.documentId })
         val tenderFile = documents(listOfNotNull(tender.documentId)).values.firstOrNull()
         val tenderPlace = SourcePlace(tenderFile?.id, tender.filename, tenderFile?.fileHash)
         return Dossier(
@@ -52,7 +55,7 @@ open class DossierAssembler(
                 val decision = decisions[line.id]
                 val product = picks[line.id]?.let(products::get)
                 val suggested = product != null && product.id == result?.product?.id
-                val verdict = product?.let { verdicts(line, it, result.takeIf { suggested }) }.orEmpty()
+                val verdict = product?.let { p -> verdicts(line, p, result.takeIf { suggested }).map { sources.traced(it, p) } }.orEmpty()
                 DossierLine(
                     lineId = line.id,
                     lineNo = line.lineNo?.takeIf { it.isNotBlank() } ?: "${i + 1}",
@@ -67,14 +70,18 @@ open class DossierAssembler(
                         else -> Outcome.NOT_FOUND
                     },
                     product = product?.let { DossierProduct(it.id, it.mpn, it.name, make(it), it.supplier.name, !it.offered) },
-                    verdict = product?.let { ComplianceVerdict.aggregate(verdict) },
-                    results = verdict.map { r -> sources.traced(r, product!!) },
+                    verdict = product?.let { lineVerdict(verdict) },
+                    results = verdict,
                     reason = result?.reason.takeIf { product == null || suggested },
                     decided = decision != null,
                     needsReview = line.needsReview,
                     alternates = alternates(result, product?.id),
                     // Worked out for the suggested product, so they do not carry over to another one.
                     accessories = if (suggested) mapper.readTree(result!!.accessories).map { DossierAccessory(it["mpn"].asText(), !it["productId"].isNull) } else emptyList(),
+                    sheets = product?.let { p ->
+                        sheets[p.id]?.let { s -> sheetFiles[s.documentId]?.let { listOf(CutSheet(it.id, it.filename, it.fileHash, s.pageFrom, s.pageTo, "datasheet")) } }
+                            ?: if (setup.catalogPages) catalogPages(verdict) else emptyList()
+                    }.orEmpty(),
                 )
             },
             engineVersion = ComplianceVerdict.ENGINE,
@@ -89,6 +96,15 @@ open class DossierAssembler(
     private fun verdicts(line: TenderLine, product: Product, suggested: MatchResult?): List<AttributeResult> =
         if (suggested?.engineVersion != null) mapper.readTree(suggested.attributeVerdicts).map(::stored)
         else matching.check(line, listOf(product.id))[product.id]?.results.orEmpty()
+
+    private fun lineVerdict(results: List<DossierResult>): Answer =
+        ComplianceVerdict.aggregate(results.map { AttributeResult(it.attr, it.required, it.offered, it.verdict, informational = it.informational) })
+
+    /** The pages the offered values were read from. */
+    private fun catalogPages(results: List<DossierResult>): List<CutSheet> = results.mapNotNull { it.source?.place }
+        .filter { it.page != null && it.documentId != null && it.file.orEmpty().endsWith(".pdf", ignoreCase = true) }
+        .distinctBy { it.documentId to it.page }.sortedWith(compareBy({ it.documentId }, { it.page })).take(CATALOG_PAGES)
+        .map { CutSheet(it.documentId!!, it.file!!, it.fileHash.orEmpty(), it.page!!, it.page, "catalog_page") }
 
     private fun stored(r: JsonNode) = AttributeResult(
         attr = r["attr"].asText(), required = r["required"].asText(), offered = r["offered"]?.takeUnless { it.isNull }?.asText(),
@@ -154,6 +170,7 @@ open class DossierAssembler(
 
     private companion object {
         const val ALTERNATES = 3
+        const val CATALOG_PAGES = 3
         val IDENTITY = setOf("mpn", "name", "brand")
         fun signs(required: String) = required.replaceFirst(Regex("^>="), "≥ ").replaceFirst(Regex("^<="), "≤ ").replaceFirst(Regex("^([<>])(?=\\S)"), "$1 ")
     }

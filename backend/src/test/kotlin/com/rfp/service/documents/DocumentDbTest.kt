@@ -37,14 +37,15 @@ class DocumentDbTest(
     @Autowired val users: AppUserRepository, @Autowired val tenders: TenderRepository, @Autowired val lines: TenderLineRepository, @Autowired val suppliers: SupplierRepository,
     @Autowired val products: ProductRepository, @Autowired val classes: ProductClassRepository, @Autowired val defs: AttributeDefRepository, @Autowired val attributes: ProductAttributeRepository,
     @Autowired val results: MatchResultRepository, @Autowired val decisions: MatchDecisionRepository, @Autowired val documents: DocumentRepository, @Autowired val setups: DocumentSetupRepository,
-    @Autowired val revisions: DocumentRevisionRepository, @Autowired val files: DocumentRevisionFileRepository, @Autowired val audit: AuditEventRepository,
+    @Autowired val revisions: DocumentRevisionRepository, @Autowired val files: DocumentRevisionFileRepository, @Autowired val audit: AuditEventRepository, @Autowired val sheets: ProductDatasheetRepository,
     @Autowired val em: EntityManager, @Autowired val jdbc: JdbcTemplate,
 ) {
     @TempDir lateinit var dir: Path
     private val json = ObjectMapper()
     private val matching = mockk<MatchingEngineService>()
     private val store by lazy { DocumentStore(documents, dir.toString()) }
-    private val service by lazy { DocumentService(DossierAssembler(lines, results, decisions, products, attributes, defs, documents, matching), setups, revisions, files, tenders, store, AuditLog(audit)) }
+    private val service by lazy { DocumentService(DossierAssembler(lines, results, decisions, products, attributes, defs, documents, matching, sheets), setups, revisions, files, tenders, store, sheets, AuditLog(audit)) }
+    private val datasheets by lazy { DatasheetService(sheets, store, AuditLog(audit)) }
     private lateinit var tender: Tender
     private lateinit var user: AppUser
     private lateinit var supplier: Supplier
@@ -164,17 +165,82 @@ class DocumentDbTest(
     @Test
     fun `the files go with their tender and not before`() {
         line("1", product("a"))
+        datasheets.attach(tender, offered("a"), pdf(1, "a.pdf"), null, false, user.id, false)
+        em.flush()
         service.prepare(tender, user.id)
         em.flush()
         val ids = service.fileIds(tender.id)
-        assertThat(ids).hasSize(DocumentKind.entries.size)
+        assertThat(ids).describedAs("every file, and the tender's own data sheet").hasSize(DocumentKind.entries.size + 1)
         ids.forEach(store::removeIfUnused)
         em.flush()
         assertThat(documents.findAllById(ids)).hasSize(ids.size)
-        jdbc.update("DELETE FROM document_revision WHERE tender_id = ?", tender.id)
+        listOf("document_revision", "product_datasheet").forEach { jdbc.update("DELETE FROM $it WHERE tender_id = ?", tender.id) }
         em.clear()
         ids.forEach(store::removeIfUnused)
         em.flush()
         assertThat(documents.findAllById(ids)).isEmpty()
+    }
+
+    private fun pdf(pages: Int, name: String) = UploadedSheet(name, org.apache.pdfbox.pdmodel.PDDocument().use { doc ->
+        repeat(pages) { doc.addPage(org.apache.pdfbox.pdmodel.PDPage()) }
+        doc.documentInformation.title = name + UUID.randomUUID()
+        java.io.ByteArrayOutputStream().also(doc::save).toByteArray()
+    })
+
+    private fun offered(name: String) = service.offered(tender).single { it.name == name }
+    private fun shown(name: String) = service.overview(tender).products.single { it.name == name }.sheets
+
+    @Test
+    fun `a data sheet serves its own tender, unless an admin gives it to all`() {
+        line("1", product("alpha"))
+        assertThatThrownBy { datasheets.attach(tender, offered("alpha"), pdf(1, "a.pdf"), null, shared = true, user.id, admin = false) }.isInstanceOf(IllegalArgumentException::class.java)
+        datasheets.attach(tender, offered("alpha"), pdf(3, "all.pdf"), null, shared = true, user.id, admin = true)
+        datasheets.attach(tender, offered("alpha"), pdf(9, "mine.pdf"), " 4 - 5 ", shared = false, user.id, admin = false)
+        em.flush()
+        assertThat(shown("alpha").single()).satisfies({ assertThat(listOf(it.file, it.from, it.to, it.kind)).containsExactly("mine.pdf", 4, 5, "datasheet") })
+
+        val other = tenders.save(Tender(userId = user.id, filename = "o", fileType = "pdf", status = "done"))
+        assertThat(sheets.findFor(listOf(offered("alpha").id), other.id).single().tenderId).describedAs("another tender sees the shared one only").isNull()
+
+        datasheets.attach(tender, offered("alpha"), pdf(2, "newer.pdf"), "2", shared = false, user.id, admin = false)
+        em.flush()
+        assertThat(shown("alpha").single().file).describedAs("a second upload replaces the first").isEqualTo("newer.pdf")
+        datasheets.detach(tender, offered("alpha").id, user.id)
+        em.flush()
+        assertThat(shown("alpha").single().file).isEqualTo("all.pdf")
+        assertThatThrownBy { datasheets.detach(tender, offered("alpha").id, user.id) }.isInstanceOf(NoSuchElementException::class.java)
+    }
+
+    @Test
+    fun `a file that cannot be a data sheet is refused with the reason`() {
+        line("1", product("alpha"))
+        val product = offered("alpha")
+        fun refused(file: UploadedSheet, pages: String?, why: String) = assertThatThrownBy { datasheets.attach(tender, product, file, pages, false, user.id, false) }.isInstanceOf(IllegalArgumentException::class.java).hasMessageContaining(why)
+        refused(UploadedSheet("x.pdf", "hello".toByteArray()), null, "not a PDF")
+        refused(UploadedSheet("x.pdf", ByteArray(0)), null, "at most")
+        refused(pdf(3, "x.pdf"), "2-7", "pages 1 to 3")
+        refused(pdf(3, "x.pdf"), "3-2", "pages 1 to 3")
+        refused(pdf(3, "x.pdf"), "all", "3 or 3-5")
+        refused(pdf(30, "x.pdf"), null, "at most 20 pages")
+    }
+
+    @Test
+    fun `files are given to the product whose number they carry, and never guessed`() {
+        line("1", product("NSX100"))
+        line("2", product("NSX100F"))
+        val report = datasheets.attachByName(tender, service.offered(tender), listOf(pdf(1, "Datasheet m-nsx100f rev2.pdf"), pdf(1, "M_NSX100.pdf"), pdf(1, "brochure.pdf"), UploadedSheet("M-NSX100.pdf", "x".toByteArray())), user.id)
+        assertThat(report.attached).isEqualTo(mapOf("Datasheet m-nsx100f rev2.pdf" to "NSX100F", "M_NSX100.pdf" to "NSX100"))
+        assertThat(report.problems.keys).containsExactly("brochure.pdf", "M-NSX100.pdf")
+    }
+
+    @Test
+    fun `a catalog page stands in only when that was asked for`() {
+        line("1", product("alpha"))
+        assertThat(shown("alpha")).isEmpty()
+        service.saveSetup(tender, SetupBody("Hospital", bidder = "Acme", catalogPages = true))
+        assertThat(shown("alpha").single()).isEqualTo(CutSheet(catalog.id, "catalog.pdf", catalog.fileHash, 12, 12, "catalog_page"))
+        // The made-up catalog is not a PDF. Nothing is saved, rather than a pack with a page missing.
+        assertThatThrownBy { service.prepare(tender, user.id) }.isInstanceOf(MissingSourceException::class.java)
+        assertThat(revisions.findByTenderIdOrderByRevisionDesc(tender.id)).isEmpty()
     }
 }

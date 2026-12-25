@@ -12,7 +12,7 @@ const proposal: Proposal = {
   id: 7, variant: 'PERFECT', status: 'READY', acceptanceRate: null, matchScore: 100, isComplete: true,
   lines: [{ lineId: 1, description: 'board breaker', qty: 1, matchScore: 100, selectedProduct: { id: 2, name: 'NSX100', mpn: null, price: null, currency: 'JOD', supplierName: 'S', description: null, manualLink: null },
     acceptanceProbability: null, llmReasoning: null, isOverridden: false,
-    alternatives: [{ productId: 20, name: 'X200', mpn: null, score: 100, price: null, currency: 'JOD', description: null, manualLink: null, supplierName: 'S' }] }],
+    alternatives: [{ productId: 20, name: 'X200', mpn: null, score: 100, price: null, currency: 'JOD', description: null, supplierName: 'S' }] }],
 };
 
 it('says that there is no estimate instead of showing 0%', () => {

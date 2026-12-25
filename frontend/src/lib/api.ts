@@ -1,4 +1,4 @@
-import type { Supplier, RfpReport, AdminUser, AdminProduct, AdminTender, PageResult, IngestRecord, SelectedProduct, ProposalAlternative, ProposalLine, Proposal, ProductSearchResult, CrawlRunSummary, CrawlRunDetail, TenderSummary, ReviewQueue, TenderReview, ReviewLine, LineEdit, Decision, DecisionDetails, DecisionResult, Learned, MatchAlias, MatchQuality, MatchRule, RuleDraft } from './types';
+import type { TenderDocuments, DocumentSetup, DocumentRevision, SheetReport, DocumentTemplates, Supplier, RfpReport, AdminUser, AdminProduct, AdminTender, PageResult, IngestRecord, SelectedProduct, ProposalAlternative, ProposalLine, Proposal, ProductSearchResult, CrawlRunSummary, CrawlRunDetail, TenderSummary, ReviewQueue, TenderReview, ReviewLine, LineEdit, Decision, DecisionDetails, DecisionResult, Learned, MatchAlias, MatchQuality, MatchRule, RuleDraft } from './types';
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8080';
 
@@ -28,6 +28,13 @@ async function apiError(res: Response): Promise<Error> {
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) throw await apiError(res);
   return res.json();
+}
+
+/** A file, under the name the server gives it. */
+async function download(res: Response, otherwise: string): Promise<{ blob: Blob; name: string }> {
+  if (!res.ok) throw await apiError(res);
+  const name = /filename=([^;]+)/.exec(res.headers.get('Content-Disposition') ?? '')?.[1];
+  return { blob: await res.blob(), name: name ?? otherwise };
 }
 
 export const api = {
@@ -172,6 +179,59 @@ export const api = {
   },
 
   /** Admin: what the matcher was taught, and how far to trust it. */
+  documents: {
+    async get(rfpId: number, token: string): Promise<TenderDocuments> {
+      return json(await fetch(`${BASE}/rfp/${rfpId}/documents`, { headers: authHeaders(token) }));
+    },
+    async saveSetup(rfpId: number, setup: DocumentSetup, token: string): Promise<TenderDocuments> {
+      return json(await fetch(`${BASE}/rfp/${rfpId}/documents/setup`, { method: 'PUT', headers: authHeaders(token), body: JSON.stringify(setup) }));
+    },
+    async draftLetter(rfpId: number, token: string): Promise<TenderDocuments> {
+      return json(await fetch(`${BASE}/rfp/${rfpId}/documents/letter/draft`, { method: 'POST', headers: authHeaders(token) }));
+    },
+    async saveLetter(rfpId: number, body: string, approve: boolean, token: string): Promise<TenderDocuments> {
+      return json(await fetch(`${BASE}/rfp/${rfpId}/documents/letter`, { method: 'PUT', headers: authHeaders(token), body: JSON.stringify({ body, approve }) }));
+    },
+    async attachSheet(rfpId: number, productId: number, file: File, pages: string, shared: boolean, token: string): Promise<TenderDocuments> {
+      const form = new FormData();
+      form.append('file', file);
+      form.append('pages', pages);
+      form.append('shared', String(shared));
+      return json(await fetch(`${BASE}/rfp/${rfpId}/documents/datasheets/${productId}`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form }));
+    },
+    async attachSheets(rfpId: number, files: File[], token: string): Promise<SheetReport> {
+      const form = new FormData();
+      files.forEach(file => form.append('files', file));
+      return json(await fetch(`${BASE}/rfp/${rfpId}/documents/datasheets`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form }));
+    },
+    async detachSheet(rfpId: number, productId: number, token: string): Promise<TenderDocuments> {
+      return json(await fetch(`${BASE}/rfp/${rfpId}/documents/datasheets/${productId}`, { method: 'DELETE', headers: authHeaders(token) }));
+    },
+    async prepare(rfpId: number, token: string): Promise<DocumentRevision> {
+      return json(await fetch(`${BASE}/rfp/${rfpId}/documents/revisions`, { method: 'POST', headers: authHeaders(token) }));
+    },
+    async file(rfpId: number, revision: number, kind: string, token: string): Promise<{ blob: Blob; name: string }> {
+      return download(await fetch(`${BASE}/rfp/${rfpId}/documents/revisions/${revision}/${kind}`, { headers: authHeaders(token) }), `${kind}-${revision}`);
+    },
+  },
+
+  templates: {
+    async list(token: string): Promise<DocumentTemplates> {
+      return json(await fetch(`${BASE}/admin/document-templates`, { headers: authHeaders(token) }));
+    },
+    async upload(kind: string, language: string, file: File, token: string): Promise<DocumentTemplates> {
+      const form = new FormData();
+      form.append('file', file);
+      return json(await fetch(`${BASE}/admin/document-templates/${kind}/${language}`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form }));
+    },
+    async remove(id: number, token: string): Promise<DocumentTemplates> {
+      return json(await fetch(`${BASE}/admin/document-templates/${id}`, { method: 'DELETE', headers: authHeaders(token) }));
+    },
+    async sample(kind: string, language: string, token: string): Promise<{ blob: Blob; name: string }> {
+      return download(await fetch(`${BASE}/admin/document-templates/sample/${kind}/${language}`, { headers: authHeaders(token) }), `template-${kind}`);
+    },
+  },
+
   matching: {
     async aliases(token: string): Promise<MatchAlias[]> {
       return json(await fetch(`${BASE}/admin/match-aliases`, { headers: authHeaders(token) }));

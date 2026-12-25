@@ -187,6 +187,9 @@ export default function ReportPage() {
             <Link href={`/rfp/${id}/products`} className="ml-auto shrink-0 font-medium text-indigo-700 hover:underline">
               Choose products
             </Link>
+            <Link href={`/rfp/${id}/documents`} className="shrink-0 font-medium text-indigo-700 hover:underline">
+              Documents
+            </Link>
           </div>
         )}
 

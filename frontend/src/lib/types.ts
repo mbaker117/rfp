@@ -405,3 +405,46 @@ export interface ReviewQueue {
   /** Pending counts per kind, so the queue's own health is visible above the rows. */
   byKind: Record<string, number>;
 }
+
+export interface DocumentSetup {
+  projectName: string | null;
+  projectRef: string | null;
+  bidder: string | null;
+  signatory: string | null;
+  language: 'en' | 'ar';
+  digits: 'latin' | 'arabic';
+  catalogPages: boolean;
+}
+
+export interface DocumentLetter {
+  body: string;
+  source: 'model' | 'standard' | 'human';
+  approved: boolean;
+  /** False when what the letter speaks of has changed since. */
+  current: boolean;
+}
+
+export interface CutSheet { documentId: number; file: string; from: number; to: number; kind: 'datasheet' | 'catalog_page' }
+
+/** [own]: the data sheet was attached for this tender, so it can be removed here. */
+export interface OfferedSheet { productId: number; lines: string[]; name: string; mpn: string | null; sheets: CutSheet[]; own: boolean }
+
+export interface DocumentRevision { id: number; revision: number; draft: boolean; createdAt: string; files: string[] }
+
+export interface TenderDocuments {
+  setup: DocumentSetup;
+  letter: DocumentLetter | null;
+  blockers: { code: string; lines: string[] }[];
+  lineCount: number;
+  products: OfferedSheet[];
+  revisions: DocumentRevision[];
+  upToDate: boolean;
+}
+
+export interface SheetReport { attached: Record<string, string>; problems: Record<string, string> }
+
+export interface TemplateContract { kind: string; format: 'docx' | 'xlsx'; once: string[]; perRow: string[]; required: string[] }
+export interface DocumentTemplates {
+  templates: { id: number; kind: string; language: 'en' | 'ar'; name: string; createdAt: string }[];
+  contracts: TemplateContract[];
+}

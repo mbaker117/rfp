@@ -57,15 +57,37 @@ open class CorrectionService(
         require(request.outcome in OUTCOMES) { "'${request.outcome}' is not a decision; use one of ${OUTCOMES.joinToString()}" }
         require((request.outcome == "product") == (request.productId != null)) { "Choose a product, or say that there is none" }
         val chosen = request.productId?.let { offered(tender, it) }
-        val suggested = matchResultRepo.findByLineId(lineId)?.product?.id
+        val result = matchResultRepo.findByLineId(lineId)
+        val suggested = result?.product?.id
+        val before = decisionRepo.findByLineId(lineId)
         val correction = if (chosen?.id == suggested && request.outcome != "no_bid") null else request.copy(reason = requireNotNull(request.reason) { "Say why the suggestion was changed" })
         // Agreeing with the suggestion can still be worth remembering, for the next tender's sake.
         val why = correction ?: request.takeIf { it.learnScope != "none" }?.copy(reason = request.reason ?: "preference")
 
-        decisionRepo.save(MatchDecision(id = decisionRepo.findByLineId(lineId)?.id ?: 0, lineId = lineId, outcome = request.outcome, productId = chosen?.id, userId = userId))
+        // Learning matches the line again, so on a second decision the result may already be the person's own choice.
+        // What the system said the first time is what is judged.
+        decisionRepo.save(MatchDecision(
+            id = before?.id ?: 0, lineId = lineId, outcome = request.outcome, productId = chosen?.id, userId = userId,
+            suggestedProductId = if (before != null) before.suggestedProductId else suggested,
+            confidence = if (before != null) before.confidence else result?.confidence,
+            route = if (before != null) before.route else result?.let { Route.effective(it.route, line.needsReview) },
+            overturned = (if (before != null) before.suggestedProductId else suggested).let { said -> said != null && said != chosen?.id } && request.outcome != "no_bid" && request.reason !in NOT_ABOUT_THE_MATCH,
+        ))
         audit.record(userId, "line_decided", "tender_line", lineId, mapOf("outcome" to request.outcome, "productId" to chosen?.id, "suggested" to suggested))
         val learned = why?.let { record(line, suggested, chosen, it, userId, admin) }
         return DecisionResult(request.outcome, chosen?.id, chosen?.let { matching.check(line, listOf(it.id))[it.id] }, learned)
+    }
+
+    /** Signs off suggestions as they are. Only the green ones: anything else needs somebody to look at that line. */
+    @Transactional
+    open fun acceptSuggested(tender: Tender, lineIds: Collection<Long>, userId: Long): Int {
+        if (tender.status != "done") throw ReviewConflictException("This tender is still being processed")
+        val decided = decisionRepo.findByTenderId(tender.id).map { it.lineId }.toSet()
+        val open = matchResultRepo.findByLineTenderId(tender.id).filter { r ->
+            r.line.id in lineIds && r.line.id !in decided && r.product != null && Route.effective(r.route, r.line.needsReview) == Route.AUTO_SUGGESTED.code
+        }
+        open.forEach { decide(tender, it.line.id, DecisionRequest(productId = it.product!!.id), userId, admin = false) }
+        return open.size
     }
 
     /** Takes a decision back. What was learned from it has its own switch. */

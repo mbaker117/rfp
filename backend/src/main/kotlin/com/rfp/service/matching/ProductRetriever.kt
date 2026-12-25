@@ -8,6 +8,9 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Service
 import java.util.UUID
 
+/** Products in order, and how far the first one's words are ahead: 1 with nothing behind it, 0 for a tie. */
+data class Ranking(val order: List<Candidate>, val margin: Double)
+
 /**
  * M2 of §6.3: orders products by how well they fit the line's words. Exact tokens and part-number similarity form
  * one ranking, meaning (vectors, when an embedding server is configured) the other, and reciprocal rank fusion joins
@@ -28,23 +31,29 @@ open class ProductRetriever(
     }
 
     /** [candidates] best first, at most [limit], one per product family. [first]: products a rule puts ahead, in order. */
-    open fun order(tenantId: UUID, text: String, candidates: List<Candidate>, first: List<Long> = emptyList(), limit: Int = TOP): List<Candidate> {
-        if (candidates.size < 2) return candidates
+    open fun order(tenantId: UUID, text: String, candidates: List<Candidate>, first: List<Long> = emptyList(), limit: Int = TOP): Ranking {
+        if (candidates.size < 2) return Ranking(candidates, 1.0)
         val byId = candidates.associateBy { it.productId }
-        val lexical = lexical(text, tenantId, "p.id = ANY (?)", listOf(byId.keys.toTypedArray()), byId.size)
+        val words = lexical(text, tenantId, "p.id = ANY (?)", listOf(byId.keys.toTypedArray()), byId.size)
+        val lexical = words.map { it.first }
         // Meaning is compared for the best lexical hits first, then for whatever else there is room for.
         val dense = dense(tenantId, text, (lexical + (byId.keys - lexical.toSet()).sorted()).take(DENSE_POOL))
         val scores = fuse(listOf(lexical, dense))
         val ordered = byId.keys.sortedWith(compareBy<Long> { first.indexOf(it).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE }.thenByDescending { scores[it] ?: 0.0 }.thenBy { it })
         val families = families(ordered)
-        return ordered.distinctBy { families[it] ?: it }.take(limit).map(byId::getValue)
+        val kept = ordered.distinctBy { families[it] ?: it }.take(limit)
+        // Taken from the words themselves: fused scores only say who came first, never by how much.
+        val strength = words.toMap()
+        val (leader, second) = (strength[kept[0]] ?: 0.0) to (kept.getOrNull(1)?.let { strength[it] ?: 0.0 } ?: 0.0)
+        val margin = if (kept.size < 2) 1.0 else if (leader <= 0.0) 0.0 else (1 - second / leader).coerceIn(0.0, 1.0)
+        return Ranking(kept.map(byId::getValue), margin)
     }
 
     /** The products of [supplierIds] whose words fit best, whatever their class: for a line nobody could classify. */
     open fun search(tenantId: UUID, supplierIds: Collection<Long>, text: String, limit: Int = TOP): List<Long> =
-        lexical(text, tenantId, "p.supplier_id = ANY (?) AND ${HardFilter.OFFERED}", listOf(supplierIds.toTypedArray()), limit)
+        lexical(text, tenantId, "p.supplier_id = ANY (?) AND ${HardFilter.OFFERED}", listOf(supplierIds.toTypedArray()), limit).map { it.first }
 
-    private fun lexical(text: String, tenantId: UUID, where: String, whereArgs: List<Any>, limit: Int): List<Long> {
+    private fun lexical(text: String, tenantId: UUID, where: String, whereArgs: List<Any>, limit: Int): List<Pair<Long, Double>> {
         val tokens = TOKEN.findAll(ValueNormalizer.latinDigits(text).lowercase()).map { it.value.trim('.', '-', '/') }.filter { it.isNotEmpty() }.distinct().take(MAX_TOKENS).toList()
         if (tokens.isEmpty()) return emptyList()
         // Every token is quoted, so nothing in a tender is read as a search operator.
@@ -52,13 +61,13 @@ open class ProductRetriever(
         val codes = if (trigrams) tokens.filter { t -> t.length >= MIN_CODE && t.any(Char::isDigit) } else emptyList()
         // A near-exact part number outweighs any number of common words.
         val code = if (codes.isEmpty()) "0" else "greatest(${codes.joinToString { "similarity(coalesce(lower(p.mpn), ''), ?)" }})"
-        val sql = """SELECT id FROM (
+        val sql = """SELECT id, (CASE WHEN code >= $CODE_MATCH THEN 10 + code ELSE 0 END) + words AS strength FROM (
               SELECT p.id, ts_rank_cd(i.tsv, q, 1) AS words, $code AS code
               FROM product p JOIN product_index i ON i.product_id = p.id, to_tsquery('simple', ?) q
               WHERE p.tenant_id = ? AND $where AND (i.tsv @@ q${if (codes.isEmpty()) "" else " OR $code >= $CODE_MATCH"})
-            ) hits ORDER BY (CASE WHEN code >= $CODE_MATCH THEN 10 + code ELSE 0 END) + words DESC, id LIMIT ?"""
+            ) hits ORDER BY strength DESC, id LIMIT ?"""
         val args = codes + query + tenantId + whereArgs + codes + limit
-        return jdbc.queryForList(sql, Long::class.java, *args.toTypedArray())
+        return jdbc.query(sql, { rs, _ -> rs.getLong(1) to rs.getDouble(2) }, *args.toTypedArray())
     }
 
     private fun dense(tenantId: UUID, text: String, ids: List<Long>): List<Long> {

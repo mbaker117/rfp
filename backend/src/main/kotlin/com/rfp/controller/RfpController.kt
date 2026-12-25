@@ -8,6 +8,7 @@ import com.rfp.service.MatchingEngineService
 import com.rfp.service.ReportService
 import com.rfp.service.TenderExtractionService
 import com.rfp.service.catalog.DocumentStore
+import com.rfp.service.matching.Route
 import com.rfp.service.tender.ExtractionReportView
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
@@ -184,6 +185,9 @@ open class RfpController(
                 "rulesApplied" to r.rulesApplied,
                 "accessories" to r.accessories,
                 "suggestedProductId" to r.product?.id,
+                "route" to Route.effective(r.route, r.line.needsReview),
+                "confidence" to r.confidence,
+                "confidenceSignals" to r.confidenceSignals,
                 "decision" to decisions[r.line.id]?.let { d -> mapOf("outcome" to d.outcome, "productId" to d.productId, "name" to chosen[d.productId]?.name, "mpn" to chosen[d.productId]?.mpn, "decidedAt" to d.decidedAt) }
             )
         }

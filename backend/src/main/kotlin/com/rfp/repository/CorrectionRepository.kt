@@ -11,6 +11,9 @@ import org.springframework.transaction.annotation.Transactional
 
 interface CorrectionRepository : JpaRepository<Correction, Long> {
     fun findByLineIdOrderById(lineId: Long): List<Correction>
+
+    @Query("select c.reason, count(c) from Correction c group by c.reason")
+    fun countByReason(): List<Array<Any>>
 }
 
 interface MatchAliasRepository : JpaRepository<MatchAlias, Long> {

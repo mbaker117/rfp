@@ -114,7 +114,7 @@ class MatchingHarnessTest(
         val embeddings = EmbeddingClient()
         val retriever = ProductRetriever(jdbc, embeddings)
         MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, MatchIndex(jdbc), HardFilter(jdbc), retriever, Reranker(llm),
-            ClassScoper(classes, ClassMatcher(embeddings, centroids, aliases, classes, products, llm), retriever, llm), ComplianceChecker(HardFilter(jdbc), MatchIndex(jdbc), products, jdbc), classes, RuleEngine(rules, jdbc), MatchAliasService(phrases, mockk()), llm).matchTender(tender, listOf(supplier.id))
+            ClassScoper(classes, ClassMatcher(embeddings, centroids, aliases, classes, products, llm), retriever, llm), ComplianceChecker(HardFilter(jdbc), MatchIndex(jdbc), products, jdbc), classes, RuleEngine(rules, jdbc), MatchAliasService(phrases, mockk()), ConfidenceProperties(), llm).matchTender(tender, listOf(supplier.id))
         em.flush()
 
         val answers = cases.associateWith { results.findByLineId(it.line.id)!! }
@@ -148,6 +148,18 @@ class MatchingHarnessTest(
         assertThat(judged.map { it.second }.toSet()).describedAs("all three verdicts occur").hasSize(3)
         assertThat(matched.values.map { it.lineVerdict }.toSet()).containsExactly("COMPLIANT")
 
+        // §6.7. "Right" is strict here: the very product the line was written from, although others comply just as well.
+        println("  routes: ${answers.values.groupingBy { it.route }.eachCount()}")
+        val calibration = Calibration.report(withTarget.map { (c, r) -> Judged(r.confidence!!.toDouble(), r.product?.id == c.target!!.id) })
+        calibration.buckets.filter { it.judged > 0 }.forEach { println("  confidence ${it.from}-${it.to}: ${it.correct}/${it.judged} the very product") }
+        println("  bar for ${Calibration.TARGET}: ${calibration.threshold} (${calibration.above} above, ${calibration.wrongAbove} not the very product, enough: ${calibration.enough})")
+        val auto = answers.filterValues { it.route == "auto_suggested" }
+        println("  auto-suggested: ${auto.size}, not the very product: ${auto.count { (c, r) -> r.product?.id != c.target?.id }}")
+        assertThat(auto.keys.intersect(wrong.keys)).describedAs("suggested as sure and does not comply").isEmpty()
+        // §9's headline number, which must never rise, and how many lines it lets through without a question.
+        assertThat(auto.count { (c, r) -> r.product?.id != c.target?.id }).describedAs("sure, and not the product meant").isLessThanOrEqualTo((auto.size * Calibration.TARGET).toInt())
+        assertThat(auto.size).isGreaterThanOrEqualTo(AUTO_FLOOR)
+
         assertThat(answers.values.flatMap { r -> listOfNotNull(r.product?.id) + json.readTree(r.alternatives).map { it["productId"].asLong() } }).describedAs("only products of the catalog").isSubsetOf(catalog.map { it.id })
         assertThat(calls).isPositive()
         assertThat(wrong).describedAs("called matched but does not comply").isEmpty()
@@ -160,5 +172,5 @@ class MatchingHarnessTest(
         assertThat(top3).isGreaterThanOrEqualTo(TOP3_FLOOR)
     }
 
-    private companion object { const val TOP3_FLOOR = 73 }
+    private companion object { const val TOP3_FLOOR = 73; const val AUTO_FLOOR = 42 }
 }

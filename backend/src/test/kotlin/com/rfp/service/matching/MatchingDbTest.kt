@@ -41,7 +41,7 @@ class MatchingDbTest(
     private lateinit var mccb: ProductClass
     private lateinit var tender: Tender
     private val index by lazy { MatchIndex(jdbc) }
-    private val engine by lazy { MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, index, HardFilter(jdbc), retriever, Reranker(llm), ClassScoper(classes, ClassMatcher(embeddings, centroids, aliases, classes, products, llm), retriever, llm), ComplianceChecker(HardFilter(jdbc), index, products, jdbc), classes, RuleEngine(rules, jdbc), aliasService, llm) }
+    private val engine by lazy { MatchingEngineService(tenders, lines, tenderSuppliers, products, defs, results, prices, index, HardFilter(jdbc), retriever, Reranker(llm), ClassScoper(classes, ClassMatcher(embeddings, centroids, aliases, classes, products, llm), retriever, llm), ComplianceChecker(HardFilter(jdbc), index, products, jdbc), classes, RuleEngine(rules, jdbc), aliasService, ConfidenceProperties(), llm) }
     private val retriever by lazy { ProductRetriever(jdbc, embeddings) }
 
     /** The class a model picks from the names it is offered; none by default. */
@@ -724,6 +724,67 @@ class MatchingDbTest(
         assertThat(corrections.findByLineIdOrderById(agreed.line.id)).describedAs("agreeing is not a correction").isEmpty()
         val elsewhere = products.save(Product(supplier = suppliers.save(Supplier(name = "E-${UUID.randomUUID()}")), name = "z", source = "upload"))
         assertThatThrownBy { choose(agreed, elsewhere, "none") }.hasMessageContaining("not found")
+    }
+
+    // ------------------------------------------------------- confidence and routes (M5)
+
+    @Test
+    fun `a clear match is suggested, close rivals and a model that disagrees are for a person`() {
+        val breaker = product("breaker with shunt trip", "poles" to 4)
+        val sure = match("poles" to 4, description = "breaker with a shunt trip")
+        assertThat(sure.route).isEqualTo("auto_suggested")
+        assertThat(json.readTree(sure.confidenceSignals).let { it["margin"].asDouble() to it["rerank"].isNull }).isEqualTo(1.0 to true)
+
+        val rival = product("breaker with shunt trip", "ZZ-77-1", { it }, "poles" to 4)
+        val close = match("poles" to 4, description = "a breaker with a shunt trip")
+        assertThat(close.let { it.status to it.route }).isEqualTo("matched" to "needs_review")
+        val other = if (close.product?.id == breaker.id) rival else breaker
+        newTender()
+        model = { ranking(other.id) }
+        val disagreed = match("poles" to 4, description = "a breaker with a shunt trip")
+        assertThat(json.readTree(disagreed.confidenceSignals)["rerank"].asDouble()).isEqualTo(0.5)
+        newTender()
+        model = { ranking(close.product!!.id) }
+        assertThat(match("poles" to 4, description = "a breaker with a shunt trip").confidence).isGreaterThan(disagreed.confidence)
+    }
+
+    @Test
+    fun `an accessory nobody offers, or an unconfirmed value, is never waved through`() {
+        product("breaker", "poles" to 4)
+        assertThat(match("poles" to 4, "rated_current_a" to 63).route).isEqualTo("needs_review")
+        assertThat(match("breaking_capacity_ka" to 25).route).isEqualTo("not_found")
+        assertThat(match("poles" to 4, description = "any").route).isEqualTo("auto_suggested")
+        rule("accessory_bundle", """{"accessory":{"mpn":"XX-9"}}""")
+        assertThat(match("poles" to 4, description = "any").route).isEqualTo("needs_review")
+    }
+
+    @Test
+    fun `what the system said is kept with the decision, also when the person decides twice`() {
+        val first = product("board breaker standard", "poles" to 4)
+        val (second, third) = product("X200", "poles" to 4) to product("Y300", "poles" to 4)
+        newTender()
+        val line = match("poles" to 4, description = "board breaker standard")
+        choose(line, second, "tender")
+        choose(line, third, "none", "attr_mismatch")
+        assertThat(decisions.findByLineId(line.line.id)!!.let { listOf(it.suggestedProductId, it.confidence, it.overturned) }).containsExactly(first.id, line.confidence, true)
+        choose(line, second, "none", "availability")
+        assertThat(decisions.findByLineId(line.line.id)!!.overturned).describedAs("out of stock is not a wrong match").isFalse()
+    }
+
+    @Test
+    fun `only green lines are accepted together, once each`() {
+        product("board breaker", "poles" to 4)
+        newTender()
+        val green = match("poles" to 4, description = "the board breaker")
+        val yellow = match("poles" to 4, "rated_current_a" to 63, description = "the board breaker")
+        val doubtful = match("poles" to 4, description = "a board breaker").line.let { lines.save(it.copy(needsReview = true)) }
+        em.flush(); em.clear()
+        val all = listOf(green.line.id, yellow.line.id, doubtful.id)
+        assertThat(correcting.acceptSuggested(tender, all, tender.userId)).isEqualTo(1)
+        assertThat(correcting.acceptSuggested(tender, all, tender.userId)).isZero()
+        assertThat(decisions.findByTenderId(tender.id).single().let { listOf(it.lineId, it.route, it.overturned) }).containsExactly(green.line.id, "auto_suggested", false)
+        assertThat(corrections.findAll().count { it.lineId in all }).isZero()
+        assertThat(corrections.countByReason()).isNotNull()
     }
 
     // -------------------------------------------------------------------- the index

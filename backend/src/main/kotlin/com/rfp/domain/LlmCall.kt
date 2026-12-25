@@ -23,9 +23,13 @@ data class LlmCall(
     val provider: String,
     @Column(name = "prompt_version") val promptVersion: String? = null,
 
+    /** Billed at the full rate: neither the cached ones nor those written to the cache. */
     @Column(name = "input_tokens") val inputTokens: Int = 0,
     @Column(name = "output_tokens") val outputTokens: Int = 0,
     @Column(name = "cached_tokens") val cachedTokens: Int = 0,
+    @Column(name = "cache_write_tokens") val cacheWriteTokens: Int = 0,
+    /** Asked in a batch, at half the price. */
+    val batch: Boolean = false,
     /** Null when no price is configured for the model, so an unpriced call is never silently counted as free. */
     @Column(name = "cost_usd") val costUsd: BigDecimal? = null,
     @Column(name = "latency_ms") val latencyMs: Int = 0,

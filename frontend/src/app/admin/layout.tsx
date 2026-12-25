@@ -11,6 +11,7 @@ const navItems = [
   { href: '/admin/matching', label: 'Matching' },
   { href: '/admin/document-templates', label: 'Document templates' },
   { href: '/admin/rfps', label: 'RFPs' },
+  { href: '/admin/costs', label: 'Model costs' },
 ];
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {

@@ -53,6 +53,46 @@ class LlmClientModelShapeTest {
     }
 
     @Test
+    fun `a model that also refuses to stop thinking is asked for little effort instead`() {
+        server.enqueue(temperatureRejected())
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"thinking.type: disabled is not supported on this model"}}"""))
+        repeat(2) { server.enqueue(reply(textBlock("ok"))) }
+
+        val client = AnthropicLlmClient("key", "", "claude-opus-5-6", baseUrl())
+        repeat(2) { assertThat(client.call("sys", "user")).isEqualTo("ok") }
+
+        val sent = (1..4).map { mapper.readTree(server.takeRequest().body.readUtf8()) }
+        assertThat(sent.drop(2)).allSatisfy {
+            assertThat(it["thinking"]).isNull()
+            assertThat(it["temperature"]).isNull()
+            assertThat(it["output_config"]["effort"].asText()).isEqualTo("low")
+        }
+        assertThat(server.requestCount).describedAs("learned once").isEqualTo(4)
+    }
+
+    @Test
+    fun `instructions are kept for the next call only when that is asked for`() {
+        server.enqueue(MockResponse().setBody("""{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":50,"cache_read_input_tokens":4000,"cache_creation_input_tokens":100,"output_tokens":7}}"""))
+        server.enqueue(reply(textBlock("ok")))
+        val client = AnthropicLlmClient("key", "", "claude-sonnet-4-6", baseUrl())
+
+        val answer = client.callCaching("the instructions", "user")
+        client.callDetailed("the instructions", "user")
+
+        assertThat(listOf(answer.inputTokens, answer.cachedTokens, answer.cacheWriteTokens, answer.outputTokens)).containsExactly(50, 4000, 100, 7)
+        val (kept, plain) = (1..2).map { mapper.readTree(server.takeRequest().body.readUtf8())["system"] }
+        assertThat(kept[0]["text"].asText()).isEqualTo("the instructions")
+        assertThat(kept[0]["cache_control"]["type"].asText()).isEqualTo("ephemeral")
+        assertThat(plain.isTextual).isTrue()
+    }
+
+    @Test
+    fun `cached tokens are not counted twice when the provider includes them in the prompt`() {
+        server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":1000,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":800}}}"""))
+        assertThat(OpenAiLlmClient("key", "", "gpt-5-mini", baseUrl()).callDetailed("s", "u").let { it.inputTokens to it.cachedTokens }).isEqualTo(200 to 800)
+    }
+
+    @Test
     fun `the new shape is remembered, so later calls skip the rejected request`() {
         server.enqueue(temperatureRejected())
         server.enqueue(reply(textBlock("one")))

@@ -2,17 +2,20 @@ package com.rfp.service
 
 import com.fasterxml.jackson.databind.ObjectMapper
 
-/** [truncated] is true when the provider stopped because it hit the output token limit. */
 /**
- * [inputTokens]/[outputTokens]/[cachedTokens] are what the provider reported, or null when it reported nothing —
- * null means "unknown", never zero, so telemetry cannot quietly undercount spend.
+ * [truncated]: the provider stopped because it hit the output token limit.
+ *
+ * The token counts are what the provider reported, or null when it reported nothing — null means "unknown", never
+ * zero, so telemetry cannot quietly undercount spend. No token is in two of them: [inputTokens] are those billed at
+ * the full rate, [cachedTokens] were read from the provider's prompt cache and [cacheWriteTokens] were put there.
  */
 data class LlmResponse(
     val text: String,
     val truncated: Boolean,
     val inputTokens: Int? = null,
     val outputTokens: Int? = null,
-    val cachedTokens: Int? = null
+    val cachedTokens: Int? = null,
+    val cacheWriteTokens: Int? = null,
 )
 
 interface LlmClient {
@@ -32,6 +35,12 @@ interface LlmClient {
 
     fun callWithImage(systemPrompt: String, userMessage: String, image: LlmImage): LlmResponse =
         throw UnsupportedOperationException("${modelId()} cannot read images")
+}
+
+/** A provider that keeps the start of a prompt for the next call only when asked to. */
+interface PromptCaching {
+    /** The same call, keeping [systemPrompt] for the ones that follow. Worth it only when some do: keeping costs a quarter more. */
+    fun callCaching(systemPrompt: String, userMessage: String, image: LlmImage? = null): LlmResponse
 }
 
 /** A picture sent with a prompt. */

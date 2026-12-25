@@ -421,6 +421,11 @@ export interface ReviewQueue {
   byKind: Record<string, number>;
 }
 
+export interface TaskCost { task: string; model: string; calls: number; failed: number; unpriced: number; inputTokens: number; outputTokens: number; cachedShare: number; usd: number }
+export interface RunCost { id: number; name: string; items: number; usd: number; perItem: number | null; budgetUsd: number | null; unpriced: number }
+export interface RunSummary { runs: number; averageUsd: number | null; medianUsd: number | null; highestUsd: number | null; perItemUsd: number | null; overBudget: number; top: RunCost[] }
+export interface LlmCost { days: number; usd: number; unpriced: number; tasks: TaskCost[]; tenders: RunSummary; imports: RunSummary }
+
 export interface DocumentSetup {
   projectName: string | null;
   projectRef: string | null;

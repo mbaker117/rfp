@@ -86,14 +86,15 @@ open class OpenAiCompatibleClient(
             val text = choice?.get("message")?.get("content")?.asText()?.takeIf { it.isNotBlank() }
                 ?: throw LlmException("Empty LLM response")
             val usage = json["usage"]
+            // DeepSeek reports cache hits under its own name; OpenAI nests them in prompt_tokens_details.
+            val cached = usage?.get("prompt_cache_hit_tokens")?.asInt() ?: usage?.get("prompt_tokens_details")?.get("cached_tokens")?.asInt()
             LlmResponse(
                 text,
                 truncated = choice.get("finish_reason")?.asText() == "length",
-                inputTokens = usage?.get("prompt_tokens")?.asInt(),
+                // These providers count cached tokens among the prompt's.
+                inputTokens = usage?.get("prompt_tokens")?.asInt()?.let { (it - (cached ?: 0)).coerceAtLeast(0) },
                 outputTokens = usage?.get("completion_tokens")?.asInt(),
-                // DeepSeek reports cache hits under its own name; OpenAI nests them in prompt_tokens_details.
-                cachedTokens = usage?.get("prompt_cache_hit_tokens")?.asInt()
-                    ?: usage?.get("prompt_tokens_details")?.get("cached_tokens")?.asInt()
+                cachedTokens = cached
             )
         }
     }

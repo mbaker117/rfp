@@ -85,7 +85,8 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
             "lte" -> case(unknown, "$v.num <= ?", num + slack)
             "lt" -> case(unknown, "$v.num < ?", num - slack)
             // An adjustable product answers a single value inside its range; a fixed one cannot answer a range.
-            else -> case(unknown, "$v.num <= ? AND coalesce($v.num_hi, $v.num) >= ?", num + slack, (r.value.numHi ?: num) - slack)
+            // "00" has no number, and is still known not to be 0.
+            else -> case("$unknown AND ($v.txt ~ '^00+$') IS NOT TRUE", "$v.num <= ? AND coalesce($v.num_hi, $v.num) >= ?", num + slack, (r.value.numHi ?: num) - slack)
         }
     }
 

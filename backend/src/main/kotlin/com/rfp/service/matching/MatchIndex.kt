@@ -101,7 +101,7 @@ open class MatchIndex(private val jdbc: JdbcTemplate) {
 
     companion object {
         /** Bump the number when the way values are read changes, so that every product is rebuilt. */
-        private const val HASH = """md5('1' || p.name || coalesce(p.mpn, '') || coalesce(p.class_id, 0) || p.attributes::text ||
+        private const val HASH = """md5('2' || p.name || coalesce(p.mpn, '') || coalesce(p.class_id, 0) || p.attributes::text ||
             coalesce((SELECT max(x.updated_at)::text || count(*) FROM product_attribute x WHERE x.product_id = p.id), ''))"""
         private const val BATCH = 500
         private const val MAX_TEXT = 4_000

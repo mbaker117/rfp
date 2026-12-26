@@ -832,4 +832,20 @@ class MatchingDbTest(
         engine.matchTender(tender, listOf(supplier.id))
         assertThat(results.findByLineId(first.line.id)?.id).isEqualTo(first.id)
     }
+
+    // -------------------------------------------------------------------- one value, one meaning
+
+    @Test
+    fun `sizes 0, 00 and 000 are three sizes`() {
+        val sizes = listOf("0", "00", "000").associateWith { product("size $it", "mounting" to it, "poles" to 3) }
+        sizes.forEach { (size, p) ->
+            val result = match("mounting" to size, "poles" to 3)
+            assertThat(result.product?.id).describedAs(size).isEqualTo(p.id)
+            assertThat(result.status).isEqualTo("matched")
+            assertThat(result.others()).hasSize(2).allSatisfy { other ->
+                assertThat(other["attributeVerdicts"].single { it["attr"].asText() == "mounting" }["verdict"].asText()).isEqualTo("DEVIATION")
+            }
+        }
+        assertThat(match("mounting" to 0, "poles" to 3).product?.id).describedAs("0 read as a number").isEqualTo(sizes.getValue("0").id)
+    }
 }

@@ -51,7 +51,7 @@ object Grounding {
     /** Every number [text] can be read as stating, including fractions ("1 1/2") and number words ("twin"). */
     fun numbersIn(text: String): List<Double> {
         val clean = normalize(text)
-        val plain = NUMBER.findAll(clean).flatMap { match ->
+        val plain = NUMBER.findAll(clean).filterNot { SpecNumbers.isZerosCode(it.value) }.flatMap { match ->
             val raw = match.value
             listOfNotNull(raw.replace(",", "").toDoubleOrNull(), ValueNormalizer.number(raw)?.toDouble())
         }
@@ -68,7 +68,9 @@ object Grounding {
     /** Whether every number in [text] is also in [source]: a description may rephrase, but not introduce a figure. */
     fun addsNoNumber(text: String, source: String): Boolean {
         val known = numbersIn(source)
+        val printed = NUMBER.findAll(normalize(source)).map { it.value }.toSet()
         return NUMBER.findAll(normalize(text)).all { match ->
+            if (SpecNumbers.isZerosCode(match.value)) return@all match.value in printed
             val value = match.value.replace(",", "").toDoubleOrNull() ?: return@all true
             known.any { same(it, value) }
         }

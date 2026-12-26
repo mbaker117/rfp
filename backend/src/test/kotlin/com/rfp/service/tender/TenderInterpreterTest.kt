@@ -376,4 +376,17 @@ class TenderInterpreterTest {
         assertThat(described("000")).doesNotContain("000")
         assertThat(described("0")).isNotEqualTo("Starter of size 0")
     }
+
+    @Test
+    fun `50-60 Hz is two frequencies, and goes to a person where the class wants one`() {
+        val classes = listOf(KnownClass("MCCB", listOf(KnownAttribute("frequency_hz", "numeric", "Hz"), KnownAttribute("supply_frequency", "text", null))))
+        fun read(name: String, value: String) = run(listOf(row(1, "1.1", "Drive 50/60 Hz")),
+            """{"lines":[{"rows":[1],"class":"MCCB","description":"Drive 50/60 Hz",${attribute(name, value, "Hz", "50/60 Hz")}}]}""", interpreter = TenderInterpreter(classes)).lines.single()
+
+        val numeric = read("frequency_hz", "\"50/60\"")
+        assertThat(numeric.canonical["frequency_hz"]).isEqualTo("50/60")
+        assertThat(numeric.reasons).contains(VALUE_AMBIGUOUS)
+        assertThat(read("supply_frequency", "\"50/60\"").canonical["supply_frequency"]).isEqualTo("50/60")
+        assertThat(read("frequency_hz", "0.8333333333333334").attributes).describedAs("a model that divides").isEmpty()
+    }
 }

@@ -1,5 +1,6 @@
 package com.rfp.service
 
+import com.rfp.service.llm.BudgetExceededException
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.rfp.domain.*
@@ -82,7 +83,8 @@ open class ProposalService(
             proposalRepo.save(Proposal(tender = tender, variant = variant))
         }
 
-        proposals.forEach { proposal ->
+        // The estimates are the tender's spending like everything else that asks a model for it.
+        llmService.withTender(tender.id, tender.budgetUsd) { proposals.forEach { proposal ->
             try {
                 generateVariantLines(proposal, lines)
                 val pLines = proposalLineRepo.findByProposalId(proposal.id)
@@ -103,7 +105,7 @@ open class ProposalService(
             } catch (e: Exception) {
                 proposalRepo.save(proposal.copy(status = "FAILED", updatedAt = Instant.now()))
             }
-        }
+        } }
     }
 
     private fun generateVariantLines(proposal: Proposal, lines: List<TenderLine>) {
@@ -234,6 +236,9 @@ open class ProposalService(
                 price = price?.price,
                 currency = price?.currency ?: "JOD"
             )
+        } catch (e: BudgetExceededException) {
+            // The proposal is still made, without an estimate: which product is offered does not depend on it.
+            logger.warn("No acceptance estimate for product {}: {}", product.id, e.message); null
         } catch (e: Exception) { logger.error("estimateAcceptance failed for product ${product.id}", e); null }
     }
 
@@ -272,7 +277,7 @@ open class ProposalService(
         // Re-estimate acceptance for new product
         val line = pl.line
         val verdict = matching.check(line, listOf(newProductId))[newProductId]
-        val estimate = computeEstimate(line, mr, newProduct, alts, verdict)
+        val estimate = llmService.withTender(proposal.tender.id, proposal.tender.budgetUsd) { computeEstimate(line, mr, newProduct, alts, verdict) }
 
         // Second save: full update with computed values
         proposalLineRepo.save(pl.copy(

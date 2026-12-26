@@ -1,5 +1,8 @@
 package com.rfp.service
 
+import com.rfp.service.llm.BudgetGuard
+import com.rfp.service.llm.ModelRouter
+import org.assertj.core.api.Assertions.assertThat
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.rfp.domain.*
 import com.rfp.repository.*
@@ -22,7 +25,9 @@ class ProposalServiceTest {
     private val productRepo = mockk<ProductRepository>()
     private val productPriceRepo = mockk<ProductPriceRepository>()
     private val matching = mockk<MatchingEngineService>()
-    private val llmService = mockk<LlmService>()
+    private val llmService = mockk<LlmService> {
+        every { withTender(any(), any(), any<() -> Any?>()) } answers { thirdArg<() -> Any?>()() }
+    }
 
     private val supplier = Supplier(id = 1L, name = "Acme")
     private val productClass = ProductClass(id = 10L, name = "Multimeter")
@@ -30,7 +35,7 @@ class ProposalServiceTest {
 
     private val decisions = mockk<MatchDecisionRepository> { every { findByLineId(any()) } returns null }
 
-    private fun service() = ProposalService(
+    private fun service(llmService: LlmService = this.llmService) = ProposalService(
         proposalRepo, proposalLineRepo, tenderRepo, tenderLineRepo,
         matchResultRepo, productRepo, productPriceRepo, matching, llmService, decisions
     )
@@ -178,5 +183,68 @@ class ProposalServiceTest {
         assertEquals(listOf(6L, 6L, 6L), saved.filter { it.line.id == 1L }.map { it.selectedProduct?.id })
         assertTrue(saved.filter { it.line.id == 1L }.all { it.isOverridden && it.matchScore == BigDecimal(0) })
         assertEquals(listOf(null, null, null), saved.filter { it.line.id == 2L }.map { it.selectedProduct })
+    }
+
+    /** The real service, router and budget guard, with a model that charges $1 a call. */
+    private fun charging(calls: MutableList<LlmCall>): LlmService {
+        val repo = mockk<LlmCallRepository> {
+            every { save(any()) } answers { firstArg<LlmCall>().also { calls += it } }
+            every { totalCostForTender(1L) } answers { calls.filter { it.tenderId == 1L }.sumOf { it.costUsd!! } }
+            every { countUnpricedForTender(1L) } returns 0L
+        }
+        val client = object : LlmClient {
+            override fun modelId() = "m"
+            override fun providerName() = "p"
+            override fun call(systemPrompt: String, userMessage: String) = callDetailed(systemPrompt, userMessage).text
+            override fun callDetailed(systemPrompt: String, userMessage: String) = LlmResponse("""{"probability": 80, "reasoning": "fits"}""", false, inputTokens = 1_000_000)
+        }
+        return LlmService(client, null, ModelRouter(llmCallRepo = repo, pricing = ModelPricing().apply { prices = mapOf("m" to "1/1") }, budgetGuard = BudgetGuard(repo)))
+    }
+
+    @Test
+    fun `estimates count towards the tender and stop at its budget, and the proposals are still made`() {
+        val small = tender.copy(budgetUsd = BigDecimal("2"))
+        val items = (1L..4L).map { TenderLine(id = it, tender = small, rawText = "item $it", description = "item $it", productClass = productClass, attributes = "{}") }
+        every { tenderRepo.findById(1L) } returns java.util.Optional.of(small)
+        every { tenderLineRepo.findByTenderId(1L) } returns items
+        items.forEach { line -> every { matchResultRepo.findByLineId(line.id) } returns MatchResult(id = line.id, line = line, matchType = "spec", score = 90, status = "matched",
+            product = Product(id = line.id, supplier = supplier, productClass = productClass, name = "P${line.id}", source = "upload", attributes = "{}"), attributeVerdicts = "[]", alternatives = "[]") }
+        every { productPriceRepo.findById(any()) } returns java.util.Optional.empty()
+        every { proposalRepo.deleteByTenderId(1L) } just Runs
+        val states = mutableListOf<Proposal>()
+        every { proposalRepo.save(any()) } answers { firstArg<Proposal>().copy(id = 10L).also { states += it } }
+        val saved = mutableListOf<ProposalLine>()
+        every { proposalLineRepo.save(any()) } answers { firstArg<ProposalLine>().also { saved += it } }
+        every { proposalLineRepo.findByProposalId(any()) } returns emptyList()
+        val calls = mutableListOf<LlmCall>()
+
+        service(charging(calls)).generateProposals(1L)
+
+        assertThat(calls.map { it.tenderId to it.task }).containsExactly(1L to "estimate_acceptance", 1L to "estimate_acceptance")
+        assertThat(saved).hasSize(12).allSatisfy { assertThat(it.selectedProduct?.id).isEqualTo(it.line.id) }
+        assertThat(saved.filter { it.line.id > 2 }).allSatisfy { assertThat(it.acceptanceProbability).isNull() }
+        assertThat(states.takeLast(3).map { it.status }).containsOnly("READY")
+    }
+
+    @Test
+    fun `the estimate for a product chosen by hand counts towards the tender too`() {
+        val line = TenderLine(id = 1L, tender = tender, rawText = "x", description = "x", productClass = productClass, attributes = "{}")
+        val proposal = Proposal(id = 10L, tender = tender, variant = "PERFECT", status = "READY", isComplete = true)
+        val chosen = Product(id = 7L, supplier = supplier, productClass = productClass, name = "Chosen", source = "upload", attributes = "{}")
+        val current = ProposalLine(id = 100L, proposal = proposal, line = line, selectedProduct = null)
+        every { proposalRepo.findById(10L) } returns java.util.Optional.of(proposal)
+        every { proposalLineRepo.findByProposalIdAndLineId(10L, 1L) } returns current
+        every { productRepo.findById(7L) } returns java.util.Optional.of(chosen)
+        every { productPriceRepo.findById(7L) } returns java.util.Optional.empty()
+        every { matchResultRepo.findByLineId(1L) } returns null
+        every { matching.check(line, listOf(7L)) } returns emptyMap()
+        every { proposalLineRepo.save(any()) } answers { firstArg() }
+        every { proposalLineRepo.findByProposalId(10L) } returns listOf(current)
+        every { proposalRepo.save(any()) } answers { firstArg() }
+        val calls = mutableListOf<LlmCall>()
+
+        service(charging(calls)).overrideLine(10L, 1L, 7L)
+
+        assertThat(calls.single().tenderId).isEqualTo(1L)
     }
 }

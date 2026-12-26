@@ -5,13 +5,18 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.rfp.service.OrderedSpecScales
 import com.rfp.service.SpecNumbers
 import com.rfp.service.catalog.ValueNormalizer
+import com.rfp.service.tender.Grounding
+import com.rfp.service.tender.Units
 import org.slf4j.LoggerFactory
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Service
 import java.util.UUID
 
-/** A value as it is compared: a number when it is one, a rank for a lettered scale, and always its text. */
-data class IndexValue(val num: Double?, val numHi: Double?, val txt: String) {
+/**
+ * A value as it is compared: a number when it is one, a rank for a lettered scale, and always its text. [key] is the text
+ * without what only spelling changes, and decides whether two texts are the same.
+ */
+data class IndexValue(val num: Double?, val numHi: Double?, val txt: String, val key: String = spelling(txt)) {
     companion object {
         fun of(name: String, value: Any?): IndexValue? {
             val text = value?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -22,11 +27,55 @@ data class IndexValue(val num: Double?, val numHi: Double?, val txt: String) {
             }
             val number = (if (value is Boolean) null else SpecNumbers.parse(ValueNormalizer.latinDigits(text)))?.takeIf { it.isFinite() }
             // 115, "115" and 115.0 are one value however each catalog page was read.
-            return IndexValue(number, null, if (number != null && number % 1.0 == 0.0 && number < 1e15) number.toLong().toString() else normalize(text))
+            if (number != null) return IndexValue(number, null, if (number % 1.0 == 0.0 && number < 1e15) number.toLong().toString() else normalize(text))
+            // "Three phase" of output_phase, "24VAC" of coil_voltage_v: the text stays as printed, the number is read from it.
+            val own = withoutOwnName(name, normalize(text))
+            return IndexValue(if (value is Boolean) null else SpecNumbers.parse(own) ?: Grounding.numberWord(own) ?: measured(name, own), null, normalize(text), key(name, own))
         }
+
+        /** [text] as a number of the unit the property's name says, when it is one number and such a unit. */
+        private fun measured(name: String, text: String): Double? {
+            val unit = Units.ofProperty(name) ?: return null
+            val (number, printed) = MEASURE.matchEntire(text)?.destructured ?: return null
+            val plain = if (Units.dimension(unit) == "voltage") printed.replace(CURRENT_SUFFIX, "").trim() else printed
+            return SpecNumbers.parse(number)?.takeIf { it.isFinite() }?.let { Units.convert(it, plain, unit) }
+        }
+
+        /** "H Series" of `belt_series` is H, and "3-phase" of `output_phase` is 3. */
+        private fun withoutOwnName(name: String, text: String): String {
+            val words = text.replace(COUNTED, "$1 $2").split(' ')
+            val said = name.lowercase().split('_').filter { it.length > 2 }.toSet()
+            return words.dropWhile { it in said }.dropLastWhile { it in said }.joinToString(" ").ifEmpty { text }
+        }
+
+        private fun key(name: String, text: String): String {
+            // Two ratings have no order: a motor for 60/50 Hz is one for 50/60 Hz.
+            DUAL.matchEntire(text)?.let { m ->
+                val (a, b, unit) = m.destructured
+                val said = Units.ofProperty(name)
+                if (a.toDouble() > 0 && b.toDouble() > 0 && (unit.isEmpty() || said != null && Units.dimension(unit) == Units.dimension(said) && !CURRENT_SUFFIX.containsMatchIn(unit)))
+                    return listOf(a, b).sortedBy { it.toDouble() }.joinToString("/")
+            }
+            return spelling(text)
+        }
+
+        /**
+         * [text] without the spaces and hyphens a writer may leave out. One between two figures stays, because "1-1/2" is
+         * not "11/2", and so does one between single letters, which can be a range.
+         */
+        internal fun spelling(text: String): String = text.replace(OPTIONAL, "")
+
+        /** AC or DC, when [text] says exactly one of them. */
+        internal fun current(text: String): String? = CURRENT.findAll(text.lowercase()).map { if (it.groupValues[1].first() in "aم" && it.groupValues[1] != "مستمر") "ac" else "dc" }.toSet().singleOrNull()
 
         fun normalize(text: String): String = ValueNormalizer.latinDigits(text).lowercase().replace(Regex("\\s+"), " ").trim()
 
+        private val MEASURE = Regex("""(-?\d[\d./⁄ -]*?)\s*([^\d\s./-].*)""")
+        private val COUNTED = Regex("""^(\d+)-(\p{L}{3,})$""")
+        private val DUAL = Regex("""(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*(\D*)""")
+        private val CURRENT_SUFFIX = Regex("""\s*(?:ac|dc|a\.c\.?|d\.c\.?)$""")
+        private val CURRENT = Regex("""(?<!\p{L})(?:v|volts?)?\s*(ac|dc|a\.c\.?|d\.c\.?|متردد|متناوب|مستمر)(?!\p{L})""")
+        private val OPTIONAL = Regex("""(?<=\p{L}{2})[\s‐‑-]+(?=[\p{L}\d])|(?<=\p{L})[\s‐‑-]+(?=\p{L}{2}|\d)|(?<=\d)[\s‐‑-]+(?=\p{L})""")
         private val RANGE = Regex("""(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)""")
     }
 }
@@ -91,17 +140,17 @@ open class MatchIndex(private val jdbc: JdbcTemplate) {
         jdbc.batchUpdate("INSERT INTO product_index (product_id, tenant_id, source_hash, brand, search_text, family_key) VALUES (?,?,?,?,?,?)", products.map { p ->
             val own = p.attributes.properties().filter { it.value.isValueNode }.associate { it.key to it.value }
             val merged = own.mapNotNull { (name, node) -> IndexValue.of(name, if (node.isBoolean) node.asBoolean() else node.asText())?.let { name to it } }.toMap() + published[p.id].orEmpty()
-            merged.forEach { (name, v) -> values += arrayOf(p.id, name, v.num, v.numHi, v.txt) }
+            merged.forEach { (name, v) -> values += arrayOf(p.id, name, v.num, v.numHi, v.txt, v.key) }
             val brand = merged["brand"]?.txt
             val specs = merged.filterKeys { it !in NOT_SEARCHED }.map { (name, v) -> "${name.replace('_', ' ')} ${v.txt}" }
             arrayOf(p.id, p.tenant, p.hash, brand, listOfNotNull(p.className, brand, p.mpn, p.name).plus(specs).joinToString(" | ").take(MAX_TEXT), family(brand, p.name, p.mpn))
         })
-        jdbc.batchUpdate("INSERT INTO product_index_value (product_id, name, num, num_hi, txt) VALUES (?,?,?,?,?)", values)
+        jdbc.batchUpdate("INSERT INTO product_index_value (product_id, name, num, num_hi, txt, match_key) VALUES (?,?,?,?,?,?)", values)
     }
 
     companion object {
         /** Bump the number when the way values are read changes, so that every product is rebuilt. */
-        private const val HASH = """md5('3' || p.name || coalesce(p.mpn, '') || coalesce(p.class_id, 0) || p.attributes::text ||
+        private const val HASH = """md5('4' || p.name || coalesce(p.mpn, '') || coalesce(p.class_id, 0) || p.attributes::text ||
             coalesce((SELECT max(x.updated_at)::text || count(*) FROM product_attribute x WHERE x.product_id = p.id), ''))"""
         private const val BATCH = 500
         private const val MAX_TEXT = 4_000

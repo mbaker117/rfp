@@ -2,6 +2,7 @@ package com.rfp.service.matching
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.rfp.domain.AttributeDef
+import com.rfp.service.tender.Units
 
 /** Properties whose failure can injure someone or get a submittal rejected; never set aside to find a product (§6.2). */
 object SafetyCritical {
@@ -27,9 +28,14 @@ data class Requirement(
     val unit: String? = null,
     /** The class defines this property. */
     val known: Boolean = true,
+    /** `ac` or `dc`, when the tender says which for a voltage. */
+    val current: String? = null,
 ) {
+    /** How a product's text ends when it states the other one. A pattern for SQL, made only from these two words. */
+    val otherCurrent: String? get() = when (current) { "ac" -> "d[.]?c[.]?"; "dc" -> "a[.]?c[.]?"; else -> null }
+
     /** What was asked for, as a client would read it. */
-    val text: String get() = SIGNS[op].orEmpty() + withUnit(plain(stated))
+    val text: String get() = SIGNS[op].orEmpty() + plain(stated).let { if (current != null && BARE.matches(it)) "$it V ${current.uppercase()}" else withUnit(it) }
 
     /** [value] with the unit it is compared in, when it is a bare number. */
     fun withUnit(value: String): String = if (unit != null && BARE.matches(value)) "$value $unit" else value
@@ -45,6 +51,7 @@ data class Requirement(
          */
         fun of(attributes: Map<String, Any?>, contract: JsonNode?, defs: Map<String, AttributeDef>): List<Requirement> {
             val comparators = contract?.get("attributes")?.associate { it.path("name").asText() to it.path("comparator").asText("eq") }.orEmpty()
+            val printed = contract?.get("attributes")?.associate { it.path("name").asText() to "${it.path("unit").asText("")} ${it.path("source_span").asText("")}" }.orEmpty()
             return attributes.mapNotNull { (name, stated) ->
                 val value = IndexValue.of(name, stated) ?: return@mapNotNull null
                 if (name == BRAND) return@mapNotNull Requirement(name, BRAND, value, stated, fixed = true)
@@ -60,7 +67,8 @@ data class Requirement(
                 }
                 // "At least" means nothing for a word, so such a pair is compared for equality.
                 Requirement(name, if (op in NUMERIC && value.num == null) "eq" else op, value, stated, fixed, safety,
-                    informational = def?.requiredForCompliance == false && !fixed, unit = def?.canonicalUnit, known = def != null)
+                    informational = def?.requiredForCompliance == false && !fixed, unit = def?.canonicalUnit, known = def != null,
+                    current = if (value.num != null && Units.ofProperty(name)?.let(Units::dimension) == "voltage") IndexValue.current("$stated ${printed[name].orEmpty()}") else null)
             }
         }
 

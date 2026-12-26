@@ -858,4 +858,39 @@ class MatchingDbTest(
         assertThat(result.verdict("mounting")).isEqualTo("COMPLIANT")
         assertThat(result.others().single()["lineVerdict"].asText()).isEqualTo("DEVIATION")
     }
+
+    private fun define(name: String, type: String = "text", op: String = "eq") = defs.save(AttributeDef(productClass = mccb, name = name, label = name, datatype = type, matchOp = op))
+
+    @Test
+    fun `one value spelled in several ways is one value`() {
+        listOf("coil_voltage_v", "output_phase", "starter_type", "belt_series", "frequency_hz").forEach { define(it) }
+        val p = product("p", "coil_voltage_v" to "24VAC", "output_phase" to "Three", "starter_type" to "Nonreversing", "belt_series" to "H Series", "frequency_hz" to "60/50")
+        fun answer(name: String, asked: Any) = match(name to asked, "poles" to 9).others().singleOrNull()?.get("attributeVerdicts")?.single { it["attr"].asText() == name }?.get("verdict")?.asText()
+            ?: match(name to asked).let { if (it.product?.id == p.id) it.verdict(name) else "none" }
+
+        listOf("coil_voltage_v" to 24, "coil_voltage_v" to "24 V", "coil_voltage_v" to "24 V AC", "output_phase" to 3, "output_phase" to "3-phase", "output_phase" to "three phase",
+            "starter_type" to "non-reversing", "starter_type" to "Non Reversing", "belt_series" to "H", "frequency_hz" to "50/60", "frequency_hz" to "50/60 Hz").forEach { (name, asked) ->
+            assertThat(answer(name, asked)).describedAs("$name $asked").isEqualTo("COMPLIANT")
+        }
+        listOf("output_phase" to 1, "starter_type" to "reversing", "belt_series" to "L", "frequency_hz" to "50").forEach { (name, asked) ->
+            assertThat(answer(name, asked)).describedAs("$name $asked").isNotEqualTo("COMPLIANT")
+        }
+    }
+
+    @Test
+    fun `24 V AC is not 24 V DC, whichever way the tender says it`() {
+        define("coil_voltage_v")
+        val (ac, dc) = listOf("24VAC", "24V DC").map { product(it, "coil_voltage_v" to it, "poles" to 3) }
+        fun contract(unit: String, span: String) = """{"attributes":[{"name":"coil_voltage_v","comparator":"eq","unit":"$unit","source_span":"$span"}]}"""
+
+        val asked = match("coil_voltage_v" to 24, "poles" to 3, contract = contract("V", "24 VAC coil"))
+        assertThat(asked.product?.id).isEqualTo(ac.id)
+        assertThat(json.readTree(asked.attributeVerdicts)[0]["required"].asText()).isEqualTo("24 V AC")
+        val other = asked.others().single { it["productId"].asLong() == dc.id }["attributeVerdicts"].single { it["attr"].asText() == "coil_voltage_v" }
+        assertThat(other["verdict"].asText() to other["cause"].asText()).isEqualTo("DEVIATION" to "wrong_value")
+
+        assertThat(match("coil_voltage_v" to 24, "poles" to 3, contract = contract("VDC", "24")).product?.id).isEqualTo(dc.id)
+        assertThat(match("coil_voltage_v" to "24 V DC", "poles" to 3).product?.id).isEqualTo(dc.id)
+        assertThat(match("coil_voltage_v" to 120, "poles" to 3).product).isNull()
+    }
 }

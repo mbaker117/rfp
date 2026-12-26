@@ -73,20 +73,22 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
         if (r.op == "superset") return case("$v.txt IS NULL",
             "string_to_array(regexp_replace($v.txt, '\\s*[,;&]\\s*', ';', 'g'), ';') @> string_to_array(?, ';')", r.value.txt.replace(Regex("""\s*[,;&]\s*"""), ";"))
         val num = r.value.num
-        if (num == null) return case("$v.txt IS NULL", "$v.txt = ?", r.value.txt)
+        if (num == null) return case("$v.txt IS NULL", "$v.match_key = ?", r.value.key)
         // Unit conversion leaves rounding behind: 4 in is 101.6 mm however many decimals either side kept.
         val slack = maxOf(Math.abs(num) * TOLERANCE, 1e-9)
         val unknown = "$v.num IS NULL"
+        // 24 V DC is not 24 V AC. A product that states neither is taken at its number.
+        val current = r.otherCurrent?.let { " AND ($v.txt ~ '$it$') IS NOT TRUE" }.orEmpty()
         return when (r.op) {
             // Equal is equal; any other number may be better or worse, and calling it wrong would claim to know.
-            Requirement.UNDEFINED -> case("$unknown OR abs($v.num - ?) > ?", "TRUE", num, slack)
-            "gte" -> case(unknown, "coalesce($v.num_hi, $v.num) >= ?", num - slack)
-            "gt" -> case(unknown, "coalesce($v.num_hi, $v.num) > ?", num + slack)
-            "lte" -> case(unknown, "$v.num <= ?", num + slack)
-            "lt" -> case(unknown, "$v.num < ?", num - slack)
+            Requirement.UNDEFINED -> case("$unknown OR abs($v.num - ?) > ?", "TRUE$current", num, slack)
+            "gte" -> case(unknown, "coalesce($v.num_hi, $v.num) >= ?$current", num - slack)
+            "gt" -> case(unknown, "coalesce($v.num_hi, $v.num) > ?$current", num + slack)
+            "lte" -> case(unknown, "$v.num <= ?$current", num + slack)
+            "lt" -> case(unknown, "$v.num < ?$current", num - slack)
             // An adjustable product answers a single value inside its range; a fixed one cannot answer a range.
             // "00" has no number, and is still known not to be 0.
-            else -> case("$unknown AND ($v.txt ~ '^00+$') IS NOT TRUE", "$v.num <= ? AND coalesce($v.num_hi, $v.num) >= ?", num + slack, (r.value.numHi ?: num) - slack)
+            else -> case("$unknown AND ($v.txt ~ '^00+$') IS NOT TRUE", "$v.num <= ? AND coalesce($v.num_hi, $v.num) >= ?$current", num + slack, (r.value.numHi ?: num) - slack)
         }
     }
 

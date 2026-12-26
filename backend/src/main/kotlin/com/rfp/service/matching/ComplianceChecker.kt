@@ -49,7 +49,7 @@ data class ComplianceVerdict(
 
     companion object {
         /** Raise it when the same line and product could get another verdict. */
-        const val ENGINE = "m4-1.2"
+        const val ENGINE = "m4-1.3"
 
         /**
          * Fail-safe (§6.5). One known shortfall makes the line a deviation, a safety matter or not: the spec names only
@@ -110,7 +110,7 @@ open class ComplianceChecker(
                 val own = stored[r.name]?.takeIf { it.isValueNode && !it.isNull }?.asText()?.takeIf { IndexValue.of(r.name, it)?.txt == txt }
                 val answer = answers[p.id]?.answers?.get(i) ?: Answer.UNVERIFIABLE
                 val value = own ?: txt
-                AttributeResult(r.name, r.text, value?.let { r.withUnit(it) }, answer, cause(r, answer, value != null),
+                AttributeResult(r.name, r.text, value?.let { r.withUnit(it) }, answer, cause(r, answer, value),
                     value?.let { sources[p.id]?.get(r.name) ?: if (p.source == "scrape") "scrape" else "llm_parse" }, r.safety, r.informational)
             }
             p.id to ComplianceVerdict(lineId, p.id, identity + results, staleness(p, checked[p.id]))
@@ -123,14 +123,14 @@ open class ComplianceChecker(
         else -> AttributeResult(attr, required, offered, Answer.DEVIATION, "wrong_value")
     }
 
-    private fun cause(r: Requirement, answer: Answer, stated: Boolean): String? = when (answer) {
+    private fun cause(r: Requirement, answer: Answer, offered: String?): String? = when (answer) {
         Answer.COMPLIANT -> null
         Answer.UNVERIFIABLE -> when {
             !r.known -> "no_attribute_def"
-            stated -> "value_not_comparable"
+            offered != null -> "value_not_comparable"
             else -> "product_missing_attr"
         }
-        Answer.DEVIATION -> when (r.op) {
+        Answer.DEVIATION -> if (r.otherCurrent != null && IndexValue.current(offered.orEmpty()).let { it != null && it != r.current }) "wrong_value" else when (r.op) {
             "gte", "gt" -> "below_requirement"
             "lte", "lt" -> "above_limit"
             else -> "wrong_value"

@@ -28,6 +28,15 @@ class IndexValueTest {
     }
 
     @Test
+    fun `a third of a horsepower is one size however many decimals the catalog prints`() {
+        val third = num("power_hp", "1/3")
+        listOf(0.33, "0.333", 0.3333, 0.3333333333333333, "0.333 hp").forEach { assertThat(num("power_hp", it)).describedAs("$it").isEqualTo(third) }
+        listOf(0.166, 0.167, 0.1667, 0.17).forEach { assertThat(num("input_hp", it)).describedAs("$it").isEqualTo(num("input_hp", "1/6")) }
+        listOf(0.3, 0.34, 0.35, 0.125, 0.25, 0.5, 1.33).forEach { assertThat(num("power_hp", it)).isEqualTo((it as Number).toDouble()) }
+        assertThat(num("capacitance_mfd", 0.33)).describedAs("not a fraction there").isEqualTo(0.33)
+    }
+
+    @Test
     fun `spelling is ignored only where it cannot carry a meaning`() {
         assertThat(same("starter_type", "Nonreversing", "non-reversing")).isTrue()
         assertThat(same("enclosure", "NEMA 4X", "nema4x")).isTrue()

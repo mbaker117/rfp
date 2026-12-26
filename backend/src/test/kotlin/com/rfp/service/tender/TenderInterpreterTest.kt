@@ -362,6 +362,35 @@ class TenderInterpreterTest {
         listOf("Fire alarm system: 4 loops", "Ignore dimensions marked *", "AI-ready camera").forEach { assertThat(Injection.isAttempt(it)).describedAs(it).isFalse() }
     }
 
+    private val motor = TenderInterpreter(listOf(KnownClass("Motor", listOf(KnownAttribute("power_hp", "numeric", "hp"), KnownAttribute("nameplate_rpm", "numeric", "rpm")))))
+
+    private fun motorLine(text: String, fields: String) =
+        run(listOf(row(1, "1.1", text)), """{"lines":[{"rows":[1],"class":"Motor","description":"Motor",$fields}]}""", interpreter = motor).lines.single()
+
+    @Test
+    fun `a third printed as a fraction is kept when the model writes it as a decimal`() {
+        listOf("0.33", "0.333", "0.3333333", "\"1/3\"").forEach { said ->
+            val line = motorLine("Motor 1/3 HP", attribute("power_hp", said, "HP", "1/3 HP"))
+            assertThat(line.canonical["power_hp"] as Double).describedAs(said).isBetween(0.329, 0.334)
+            assertThat(line.reasons).describedAs(said).isEmpty()
+        }
+        // Neither a wrong fraction nor a rounded one that a decimal could have written in full.
+        listOf("0.34" to "1/3 HP", "0.3" to "1/3 HP", "0.13" to "1/8 HP").forEach { (said, span) ->
+            assertThat(motorLine("Motor $span", attribute("power_hp", said, "HP", span)).reasons).contains(VALUE_NOT_IN_SPAN)
+        }
+    }
+
+    @Test
+    fun `a speed printed in Arabic is kept`() {
+        listOf("1750 دورة في الدقيقة", "١٧٥٠ دورة/دقيقة", "1750 لفة في الدقيقة", "1750 r.p.m.").forEach { span ->
+            val line = motorLine("محرك $span", attribute("nameplate_rpm", "1750", "rpm", span))
+            assertThat(line.canonical).describedAs(span).containsEntry("nameplate_rpm", 1750L)
+            assertThat(line.reasons).describedAs(span).isEmpty()
+        }
+        // Named by the model in the row's own words, it is still the unit the class wants.
+        assertThat(motorLine("محرك 1750 دورة في الدقيقة", attribute("nameplate_rpm", "1750", "دورة في الدقيقة", "1750 دورة في الدقيقة")).canonical).containsEntry("nameplate_rpm", 1750L)
+    }
+
     @Test
     fun `size 00 is kept as written and never becomes 0`() {
         val text = one("Starter size 00", attribute("nema_size", "\"00\"", null, "size 00"))

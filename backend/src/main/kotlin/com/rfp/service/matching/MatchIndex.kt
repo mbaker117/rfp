@@ -27,10 +27,10 @@ data class IndexValue(val num: Double?, val numHi: Double?, val txt: String, val
             }
             val number = (if (value is Boolean) null else SpecNumbers.parse(ValueNormalizer.latinDigits(text)))?.takeIf { it.isFinite() }
             // 115, "115" and 115.0 are one value however each catalog page was read.
-            if (number != null) return IndexValue(number, null, if (number % 1.0 == 0.0 && number < 1e15) number.toLong().toString() else normalize(text))
+            if (number != null) return IndexValue(horsepower(name, number), null, if (number % 1.0 == 0.0 && number < 1e15) number.toLong().toString() else normalize(text))
             // "Three phase" of output_phase, "24VAC" of coil_voltage_v: the text stays as printed, the number is read from it.
             val own = withoutOwnName(name, normalize(text))
-            return IndexValue(if (value is Boolean) null else SpecNumbers.parse(own) ?: Grounding.numberWord(own) ?: measured(name, own), null, normalize(text), key(name, own))
+            return IndexValue(if (value is Boolean) null else (SpecNumbers.parse(own) ?: Grounding.numberWord(own) ?: measured(name, own))?.let { horsepower(name, it) }, null, normalize(text), key(name, own))
         }
 
         /** [text] as a number of the unit the property's name says, when it is one number and such a unit. */
@@ -40,6 +40,14 @@ data class IndexValue(val num: Double?, val numHi: Double?, val txt: String, val
             val plain = if (Units.dimension(unit) == "voltage") printed.replace(CURRENT_SUFFIX, "").trim() else printed
             return SpecNumbers.parse(number)?.takeIf { it.isFinite() }?.let { Units.convert(it, plain, unit) }
         }
+
+        /**
+         * Small motors are sold in thirds, sixths and so on, which catalogs print as 0.33, 0.333 or 0.3333. All of them are 1/3.
+         * Only for horsepower: 0.33 µF is a value of its own.
+         */
+        private fun horsepower(name: String, number: Double): Double =
+            if (name.lowercase().split('_').none { it == "hp" || it == "horsepower" }) number
+            else HORSEPOWER.firstOrNull { SpecNumbers.isRounded(number, it) } ?: number
 
         /** "H Series" of `belt_series` is H, and "3-phase" of `output_phase` is 3. */
         private fun withoutOwnName(name: String, text: String): String {
@@ -70,6 +78,7 @@ data class IndexValue(val num: Double?, val numHi: Double?, val txt: String, val
 
         fun normalize(text: String): String = ValueNormalizer.latinDigits(text).lowercase().replace(Regex("\\s+"), " ").trim()
 
+        private val HORSEPOWER = listOf(1.0 / 3, 2.0 / 3, 1.0 / 6, 1.0 / 7, 1.0 / 9, 1.0 / 12, 1.0 / 15)
         private val MEASURE = Regex("""(-?\d[\d./⁄ -]*?)\s*([^\d\s./-].*)""")
         private val COUNTED = Regex("""^(\d+)-(\p{L}{3,})$""")
         private val DUAL = Regex("""(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*(\D*)""")
@@ -151,7 +160,7 @@ open class MatchIndex(private val jdbc: JdbcTemplate) {
 
     companion object {
         /** Bump the number when the way values are read changes, so that every product is rebuilt. */
-        private const val HASH = """md5('5' || p.name || coalesce(p.mpn, '') || coalesce(p.class_id, 0) || p.attributes::text ||
+        private const val HASH = """md5('6' || p.name || coalesce(p.mpn, '') || coalesce(p.class_id, 0) || p.attributes::text ||
             coalesce((SELECT max(x.updated_at)::text || count(*) FROM product_attribute x WHERE x.product_id = p.id), ''))"""
         private const val BATCH = 500
         private const val MAX_TEXT = 4_000

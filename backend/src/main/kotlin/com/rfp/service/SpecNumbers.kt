@@ -5,12 +5,16 @@ package com.rfp.service
  * ("13 3/8", "12 3⁄8" with the fraction slash, "1-7/8", "5/8"). Only proper fractions with catalog-style
  * denominators (up to 64) count, so a dual rating such as "115/230" is not mistaken for 0.5.
  *
+ * A fraction is printed in its lowest terms, or in tenths ("3 2/10", as fuses are). Anything else with a stroke is two
+ * ratings: "50/60" Hz is not 0.83, and "12/24" V is not half a volt.
+ *
  * "00" is not zero. Motor starters and cable gauges have the sizes 0, 00 and 000, which are different products.
  */
 object SpecNumbers {
     private val MIXED = Regex("""^(\d+)(?:[\s-]+(\d+)/(\d+))?$""")
     private val FRACTION = Regex("""^(\d+)/(\d+)$""")
     private const val MAX_DENOMINATOR = 64
+    private const val TENTHS = 10
     private val ZEROS = Regex("0{2,}")
 
     /** A size written as a row of zeros, which only its text tells apart from the others. */
@@ -36,6 +40,8 @@ object SpecNumbers {
     private fun fraction(numerator: String, denominator: String): Double? {
         val n = numerator.toInt()
         val d = denominator.toInt()
-        return if (d in 1..MAX_DENOMINATOR && n < d) n.toDouble() / d else null
+        return if (d in 1..MAX_DENOMINATOR && n < d && (d == TENTHS || gcd(n, d) == 1)) n.toDouble() / d else null
     }
+
+    private tailrec fun gcd(a: Int, b: Int): Int = if (b == 0) a else gcd(b, a % b)
 }

@@ -38,4 +38,12 @@ class SpecNumbersTest {
         assertThat(SpecNumbers.parse("0.5")).isEqualTo(0.5)
         assertThat(listOf("00", "000", "0000").map { SpecNumbers.parse(it) }).containsOnlyNulls()
     }
+
+    @Test
+    fun `two ratings are not a fraction`() {
+        assertThat(listOf("50/60", "60/50", "12/24", "10/20", "24/48").map { SpecNumbers.parse(it) }).containsOnlyNulls()
+        assertThat(SpecNumbers.parse("3 2/10")).isEqualTo(3.2)      // how fuse ratings are printed
+        assertThat(SpecNumbers.parse("5 43/64")).isEqualTo(5.671875)
+        assertThat(SpecNumbers.parse("1/12")).isEqualTo(1.0 / 12)
+    }
 }

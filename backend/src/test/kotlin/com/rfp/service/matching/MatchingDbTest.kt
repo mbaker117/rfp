@@ -848,4 +848,14 @@ class MatchingDbTest(
         }
         assertThat(match("mounting" to 0, "poles" to 3).product?.id).describedAs("0 read as a number").isEqualTo(sizes.getValue("0").id)
     }
+
+    @Test
+    fun `50-60 Hz is compared as what it says`() {
+        val both = product("both", "mounting" to "50/60", "poles" to 3)
+        product("one", "mounting" to "0.8333333333333334", "poles" to 3)
+        val result = match("mounting" to "50/60", "poles" to 3)
+        assertThat(result.product?.id).isEqualTo(both.id)
+        assertThat(result.verdict("mounting")).isEqualTo("COMPLIANT")
+        assertThat(result.others().single()["lineVerdict"].asText()).isEqualTo("DEVIATION")
+    }
 }

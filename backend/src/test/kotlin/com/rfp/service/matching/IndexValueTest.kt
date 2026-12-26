@@ -42,4 +42,16 @@ class IndexValueTest {
         assertThat(same("voltage_v", "115/230V AC", "115/230V DC")).isFalse()
         assertThat(same("starter_type", "Reversing", "Nonreversing")).isFalse()
     }
+
+    @Test
+    fun `several voltages are read with their kind, or not at all`() {
+        fun read(text: String) = VoltageRatings.of("voltage_v", text)?.let { it.ac to it.dc }
+        assertThat(read("600V AC/300V DC")).isEqualTo(listOf(600.0) to listOf(300.0))
+        assertThat(read("600V AC/DC")).isEqualTo(listOf(600.0) to listOf(600.0))
+        assertThat(read("24 V DC; 110/120 V AC; 220/240 V AC")).isEqualTo(listOf(110.0, 120.0, 220.0, 240.0) to listOf(24.0))
+        assertThat(read("24, 120 V AC")).isEqualTo(listOf(24.0, 120.0) to emptyList<Double>())
+        assertThat(read("115/230 V")).isEqualTo(listOf(115.0, 230.0) to listOf(115.0, 230.0))
+        listOf("110 to 240V AC/DC", "208-230/460", "1,200/2,400 V", "24V AC with adapter").forEach { assertThat(read(it)).describedAs(it).isNull() }
+        assertThat(VoltageRatings.of("bore_dia_in", "115/230")).isNull()
+    }
 }

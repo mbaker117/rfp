@@ -62,6 +62,16 @@ object Units {
     /** What kind of quantity [unit] measures, or null for a counting or unknown unit. */
     fun dimension(unit: String): String? = normalize(unit).let { if (it == AWG) "area" else byName[it]?.dimension }
 
+    /**
+     * The unit a property's name says it is measured in: `coil_voltage_v` in V, `width_in` in inches. Null when it names
+     * none.
+     */
+    fun ofProperty(name: String): String? {
+        val parts = name.lowercase().split('_')
+        if (parts.size > 1) parts.last().takeIf { it in byName }?.let { return it }
+        return if (parts.any { it.startsWith("volt") }) "v" else null
+    }
+
     /** [value] in unit [to], or null when either unit is unknown or they measure different things. */
     fun convert(value: Double, from: String, to: String): Double? {
         val source = normalize(from)

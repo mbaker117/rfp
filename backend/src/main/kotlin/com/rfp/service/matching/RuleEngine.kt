@@ -147,8 +147,8 @@ class LineRules internal constructor(private val rules: List<RuleEngine.Loaded>,
     private fun facts(ids: Collection<Long>, rules: List<RuleEngine.Loaded>): Map<Long, Facts> {
         val names = rules.flatMap { it.predicate.product?.fields.orEmpty() }.toSet() - OWN
         val values = mutableMapOf<Long, MutableMap<String, IndexValue>>()
-        if (names.isNotEmpty()) jdbc.query("SELECT product_id, name, num, num_hi, txt FROM product_index_value WHERE product_id = ANY (?) AND name = ANY (?)", { rs ->
-            values.getOrPut(rs.getLong(1)) { mutableMapOf() }[rs.getString(2)] = IndexValue(rs.getObject(3) as Double?, rs.getObject(4) as Double?, rs.getString(5))
+        if (names.isNotEmpty()) jdbc.query("SELECT product_id, name, num, num_hi, txt, match_key FROM product_index_value WHERE product_id = ANY (?) AND name = ANY (?)", { rs ->
+            values.getOrPut(rs.getLong(1)) { mutableMapOf() }[rs.getString(2)] = IndexValue(rs.getObject(3) as Double?, rs.getObject(4) as Double?, rs.getString(5), rs.getString(6))
         }, ids.toTypedArray(), names.toTypedArray())
         val out = mutableMapOf<Long, Facts>()
         jdbc.query("""SELECT p.id, p.mpn, p.name, i.brand, c.name AS class, s.name AS supplier FROM product p JOIN supplier s ON s.id = p.supplier_id

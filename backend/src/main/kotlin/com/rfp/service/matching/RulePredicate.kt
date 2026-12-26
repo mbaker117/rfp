@@ -54,7 +54,7 @@ sealed interface Condition {
             field == "brand" -> phrase(a.txt).let { x -> phrase(b.txt).let { y -> x == y || x.startsWith("$y ") || y.startsWith("$x ") } }
             a.num != null && b.num != null && a.numHi == null -> a.num == b.num
             field in TEXTS -> phrase(a.txt) == phrase(b.txt)
-            else -> a.txt == b.txt
+            else -> a.key == b.key
         }
     }
 

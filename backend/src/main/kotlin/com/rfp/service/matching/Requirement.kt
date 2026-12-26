@@ -47,12 +47,14 @@ data class Requirement(
 
         /**
          * [attributes] is the matcher's view of the line; [contract] the full Line Contract, which knows whether the
-         * tender said "at least" (null for a line extracted before it existed).
+         * tender said "at least" (null for a line extracted before it existed). [names]: what the products call a property the
+         * line calls something else.
          */
-        fun of(attributes: Map<String, Any?>, contract: JsonNode?, defs: Map<String, AttributeDef>): List<Requirement> {
+        fun of(attributes: Map<String, Any?>, contract: JsonNode?, defs: Map<String, AttributeDef>, names: Map<String, String> = emptyMap()): List<Requirement> {
             val comparators = contract?.get("attributes")?.associate { it.path("name").asText() to it.path("comparator").asText("eq") }.orEmpty()
             val printed = contract?.get("attributes")?.associate { it.path("name").asText() to "${it.path("unit").asText("")} ${it.path("source_span").asText("")}" }.orEmpty()
-            return attributes.mapNotNull { (name, stated) ->
+            return attributes.mapNotNull { (asked, stated) ->
+                val name = names[asked] ?: asked
                 val value = IndexValue.of(name, stated) ?: return@mapNotNull null
                 if (name == BRAND) return@mapNotNull Requirement(name, BRAND, value, stated, fixed = true)
                 val def = defs[name]
@@ -61,14 +63,14 @@ data class Requirement(
                 val op = when {
                     value.numHi != null -> "range_contains"
                     // The tender's own "min." or "max." outranks the usual sense of the property.
-                    comparators[name] in STATED && value.num != null -> comparators.getValue(name)
+                    comparators[asked] in STATED && value.num != null -> comparators.getValue(asked)
                     def == null && value.num != null -> UNDEFINED
                     else -> def?.matchOp ?: "eq"
                 }
                 // "At least" means nothing for a word, so such a pair is compared for equality.
                 Requirement(name, if (op in NUMERIC && value.num == null) "eq" else op, value, stated, fixed, safety,
                     informational = def?.requiredForCompliance == false && !fixed, unit = def?.canonicalUnit, known = def != null,
-                    current = if (value.num != null && Units.ofProperty(name)?.let(Units::dimension) == "voltage") IndexValue.current("$stated ${printed[name].orEmpty()}") else null)
+                    current = if (value.num != null && Units.ofProperty(name)?.let(Units::dimension) == "voltage") IndexValue.current("$stated ${printed[asked].orEmpty()}") else null)
             }
         }
 

@@ -10,7 +10,8 @@ import org.springframework.stereotype.Service
 import java.util.UUID
 
 /** The classes to search, and whether anybody vouches for them. An uncertain line is never called matched (§6.1). */
-data class ClassScope(val classIds: List<Long>, val certain: Boolean, /** Null when nobody recorded it. */ val confidence: Double? = null)
+data class ClassScope(val classIds: List<Long>, val certain: Boolean, /** Null when nobody recorded it. */ val confidence: Double? = null,
+    /** A person said so, and no search looks past it. */ val confirmed: Boolean = false)
 
 /**
  * M0 of §6.1: which kind of product a line asks for, when reading the tender did not settle it.
@@ -31,9 +32,9 @@ open class ClassScoper(
 
     open fun scope(tenantId: UUID, supplierIds: List<Long>, line: TenderLine, text: String, attributeNames: Collection<String>, confirmed: Long? = null): ClassScope {
         val read = line.productClass?.id
-        if (read != null && line.reviewedAt != null) return ClassScope(listOf(read), certain = true, confidence = 1.0)
+        if (read != null && line.reviewedAt != null) return ClassScope(listOf(read), certain = true, confidence = 1.0, confirmed = true)
         // People's words come before the model's reading, however sure it was: they are often a correction of it.
-        (confirmed ?: classMatcher.confirmedClass(text))?.let { return ClassScope(listOf(it), certain = true, confidence = 1.0) }
+        (confirmed ?: classMatcher.confirmedClass(text))?.let { return ClassScope(listOf(it), certain = true, confidence = 1.0, confirmed = true) }
         val confidence = stated(line)
         if (read != null && (confidence ?: 1.0) >= CERTAIN) return ClassScope(listOf(read), certain = true, confidence = confidence)
 

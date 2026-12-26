@@ -6,6 +6,7 @@ import com.rfp.service.OrderedSpecScales
 import com.rfp.service.SpecNumbers
 import com.rfp.service.catalog.ValueNormalizer
 import com.rfp.service.tender.Grounding
+import com.rfp.service.tender.LineValidator
 import com.rfp.service.tender.Units
 import org.slf4j.LoggerFactory
 import org.springframework.jdbc.core.JdbcTemplate
@@ -122,6 +123,41 @@ open class MatchIndex(private val jdbc: JdbcTemplate) {
         return out
     }
 
+    /**
+     * Classes whose products state a code the line asks for, when no product of the classes searched states it anywhere: a
+     * starter of size M-0 was not found among switches because it is not a switch. The one stating it most comes first.
+     */
+    open fun classesStating(scope: Scope, requirements: List<Requirement>): List<Long> {
+        val codes = requirements.map { it.value }.filter(::isCode).map { it.key }.distinct()
+        if (codes.isEmpty() || scope.supplierIds.isEmpty()) return emptyList()
+        val found = jdbc.query("""SELECT v.match_key, p.class_id, count(DISTINCT p.id) FROM product_index_value v JOIN product p ON p.id = v.product_id
+            WHERE p.tenant_id = ? AND p.supplier_id = ANY (?) AND ${HardFilter.OFFERED} AND p.class_id IS NOT NULL AND v.match_key = ANY (?) GROUP BY 1, 2""",
+            { rs, _ -> Triple(rs.getString(1), rs.getLong(2), rs.getLong(3)) }, scope.tenantId, scope.supplierIds.toTypedArray(), codes.toTypedArray())
+        return found.groupBy { it.first }.values.filter { rows -> rows.none { it.second in scope.classIds } }.flatten()
+            .groupBy({ it.second }, { it.third }).entries.sortedWith(compareByDescending<Map.Entry<Long, List<Long>>> { it.value.sum() }.thenBy { it.key }).take(OTHER_CLASSES).map { it.key }
+    }
+
+    /**
+     * What the products of [classId] call the properties of [asked] that they do not state under that name: the same name but
+     * for a word that adds nothing, or the only property that holds the code asked for. Nothing is guessed from two.
+     */
+    open fun namesIn(classId: Long, asked: Map<String, Any?>): Map<String, String> {
+        val used = jdbc.queryForList("SELECT DISTINCT v.name FROM product_index_value v JOIN product p ON p.id = v.product_id WHERE p.class_id = ?", String::class.java, classId)
+        val free = used - asked.keys
+        return asked.filterKeys { it !in used && it != Requirement.BRAND && it != "mpn" }.mapNotNull { (name, stated) ->
+            val same = free.filter { LineValidator.words(it) == LineValidator.words(name) }.singleOrNull()
+                ?: IndexValue.of(name, stated)?.takeIf(::isCode)?.let { code ->
+                    jdbc.queryForList("SELECT DISTINCT v.name FROM product_index_value v JOIN product p ON p.id = v.product_id WHERE p.class_id = ? AND v.match_key = ?", String::class.java, classId, code.key).singleOrNull()?.takeIf { it in free }
+                }
+            same?.let { name to it }
+            // Two properties of the line under one name would hide one of them.
+        }.groupBy { it.second }.values.mapNotNull { it.singleOrNull() }.toMap()
+    }
+
+    /** A size or series such as M-0 or 324T, which says more about what a thing is than a number or a word does. */
+    private fun isCode(value: IndexValue): Boolean =
+        value.num == null && value.txt.length in 2..20 && value.txt.none(Char::isWhitespace) && value.txt.any(Char::isLetter) && value.txt.any(Char::isDigit)
+
     private data class Source(val id: Long, val tenant: UUID, val name: String, val mpn: String?, val className: String?, val attributes: JsonNode, val hash: String)
 
     private fun rebuild(ids: List<Long>) {
@@ -164,6 +200,7 @@ open class MatchIndex(private val jdbc: JdbcTemplate) {
             coalesce((SELECT max(x.updated_at)::text || count(*) FROM product_attribute x WHERE x.product_id = p.id), ''))"""
         private const val BATCH = 500
         private const val MAX_TEXT = 4_000
+        private const val OTHER_CLASSES = 5
         private val NOT_SEARCHED = setOf("description", "manualLink", "brand", "mpn")
 
         /** Same make and name, and part numbers that differ only in their ending: "C25B3TM250" and "C25B3TM200". */

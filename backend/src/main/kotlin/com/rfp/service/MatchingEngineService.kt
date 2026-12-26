@@ -91,7 +91,10 @@ open class MatchingEngineService(
         val products = productRepo.findAllById(productIds)
         index.refresh(line.tenantId, products.map { it.supplier.id }.distinct(), null)
         val classId = line.productClass?.id ?: matchResultRepo.findByLineId(line.id)?.product?.productClass?.id ?: products.firstNotNullOfOrNull { it.productClass?.id }
-        return checker.check(line.tenantId, line.id, requirementsOf(line, listOfNotNull(classId)), products.map { it.id })
+        // A product of another class is asked in the words of its own, as it was when the matcher found it.
+        return products.groupBy { p -> p.productClass?.id?.takeIf { it != classId } }.map { (other, group) ->
+            checker.check(line.tenantId, line.id, requirementsOf(line, listOfNotNull(classId, other), other), group.map { it.id })
+        }.fold(emptyMap()) { all, some -> all + some }
     }
 
     /** Which of [productIds] a rule rules out for [line]. A person may still choose one, and should know. */
@@ -184,7 +187,10 @@ open class MatchingEngineService(
             productIds = if (classes.classIds.isEmpty()) retriever.search(everything.tenantId, everything.supplierIds, text) else null)
         val byId = classRepo.findAllById(classes.classIds).associateBy { it.id }
         val rules = taught.rules.forLine(text, CorrectionService.description(line), attributes, classes.classIds.mapNotNull(byId::get))
-        val outcome = choose(line, scope, requirementsOf(line, classes.classIds), rules).copy(rules = rules, classConfidence = classes.confidence)
+        val requirements = requirementsOf(line, classes.classIds)
+        val outcome = choose(line, scope, requirements, rules).copy(rules = rules, classConfidence = classes.confidence)
+        if (classes.certain && !classes.confirmed && outcome.reason in NOTHING_FITS)
+            elsewhere(line, scope, requirements, attributes, taught)?.let { return it }
         // Without a class nobody has checked that this is even the right kind of thing, so it is not called matched.
         return if (classes.certain) outcome
         // And with nothing to check either, the nearest text is a suggestion and not an answer.
@@ -193,10 +199,27 @@ open class MatchingEngineService(
         else outcome.copy(status = if (outcome.best == null) NOT_FOUND else PARTIAL, reason = MatchReason.CLASS_UNCERTAIN)
     }
 
-    private fun requirementsOf(line: TenderLine, classIds: Collection<Long>): List<Requirement> {
+    /**
+     * A second place to look when nothing in the class the line was read as fits: a class whose products state the very code
+     * the line asks for. More than half of the line has to be confirmed there, and it is never called matched, because
+     * nobody has said that this is the kind of product meant.
+     */
+    private fun elsewhere(line: TenderLine, scope: Scope, requirements: List<Requirement>, attributes: Map<String, Any?>, taught: Taught): Outcome? {
+        val found = index.classesStating(scope, requirements)
+        val classes = classRepo.findAllById(found).associateBy { it.id }
+        return found.mapNotNull(classes::get).mapNotNull { other ->
+            val rules = taught.rules.forLine(searchText(line), CorrectionService.description(line), attributes, listOf(other))
+            choose(line, scope.copy(classIds = listOf(other.id)), requirementsOf(line, scope.classIds + other.id, other.id), rules).copy(rules = rules)
+        }.filter { it.best != null && it.best.compliant >= 2 && it.best.compliant * 2 > it.best.answers.size }.maxByOrNull { it.best!!.compliant }
+            ?.copy(status = PARTIAL, reason = MatchReason.CLASS_UNCERTAIN, classConfidence = 0.0)
+    }
+
+    /** [other]: a class besides the one the line was read as, whose products may call the same property something else. */
+    private fun requirementsOf(line: TenderLine, classIds: Collection<Long>, other: Long? = null): List<Requirement> {
         // The first class is the one that was chosen, so its definitions win where two classes share a name.
         val defs = classIds.reversed().flatMap { attrDefRepo.findByProductClassId(it) }.associateBy { it.name }
-        return Requirement.of(mapper.readValue(line.attributes), line.extracted?.let(mapper::readTree), defs)
+        val attributes: Map<String, Any?> = mapper.readValue(line.attributes)
+        return Requirement.of(attributes, line.extracted?.let(mapper::readTree), defs, other?.let { index.namesIn(it, attributes) }.orEmpty())
     }
 
     private fun choose(line: TenderLine, scope: Scope, stated: List<Requirement>, rules: LineRules): Outcome {
@@ -330,6 +353,7 @@ open class MatchingEngineService(
         const val PARTIAL = "partial"
         const val NOT_FOUND = "not_found"
         const val MAX_ALTERNATIVES = 5
+        val NOTHING_FITS = setOf(MatchReason.NO_COMPLIANT_PRODUCT, MatchReason.NO_PRODUCT_IN_CLASS)
         /** The model put another product first than the words did: usable, and less sure than agreement. */
         const val DISAGREED = 0.5
         /** The first two are on the card already; the others are long and say nothing about fit. No price is stored here. */

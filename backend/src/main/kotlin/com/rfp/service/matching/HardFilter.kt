@@ -73,23 +73,45 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
         if (r.op == "superset") return case("$v.txt IS NULL",
             "string_to_array(regexp_replace($v.txt, '\\s*[,;&]\\s*', ';', 'g'), ';') @> string_to_array(?, ';')", r.value.txt.replace(Regex("""\s*[,;&]\s*"""), ";"))
         val num = r.value.num
-        if (num == null) return case("$v.txt IS NULL", "$v.match_key = ?", r.value.key)
+        // "Bolt-Down; DIN Rail" can be mounted either way.
+        if (num == null) return case("$v.txt IS NULL",
+            "$v.match_key = ? OR ? = ANY (regexp_split_to_array($v.match_key, '\\s*;\\s*'))", r.value.key, r.value.key)
         // Unit conversion leaves rounding behind: 4 in is 101.6 mm however many decimals either side kept.
         val slack = maxOf(Math.abs(num) * TOLERANCE, 1e-9)
+        val several = severalVoltages(v, r, num, slack, args)
         val unknown = "$v.num IS NULL"
         // 24 V DC is not 24 V AC. A product that states neither is taken at its number.
         val current = r.otherCurrent?.let { " AND ($v.txt ~ '$it$') IS NOT TRUE" }.orEmpty()
+        fun number(unknown: String, satisfied: String, vararg values: Any) = case(unknown, satisfied, *values).replaceFirst("CASE ", "CASE $several")
         return when (r.op) {
             // Equal is equal; any other number may be better or worse, and calling it wrong would claim to know.
-            Requirement.UNDEFINED -> case("$unknown OR abs($v.num - ?) > ?", "TRUE$current", num, slack)
-            "gte" -> case(unknown, "coalesce($v.num_hi, $v.num) >= ?$current", num - slack)
-            "gt" -> case(unknown, "coalesce($v.num_hi, $v.num) > ?$current", num + slack)
-            "lte" -> case(unknown, "$v.num <= ?$current", num + slack)
-            "lt" -> case(unknown, "$v.num < ?$current", num - slack)
+            Requirement.UNDEFINED -> number("$unknown OR abs($v.num - ?) > ?", "TRUE$current", num, slack)
+            "gte" -> number(unknown, "coalesce($v.num_hi, $v.num) >= ?$current", num - slack)
+            "gt" -> number(unknown, "coalesce($v.num_hi, $v.num) > ?$current", num + slack)
+            "lte" -> number(unknown, "$v.num <= ?$current", num + slack)
+            "lt" -> number(unknown, "$v.num < ?$current", num - slack)
             // An adjustable product answers a single value inside its range; a fixed one cannot answer a range.
             // "00" has no number, and is still known not to be 0.
-            else -> case("$unknown AND ($v.txt ~ '^00+$') IS NOT TRUE", "$v.num <= ? AND coalesce($v.num_hi, $v.num) >= ?$current", num + slack, (r.value.numHi ?: num) - slack)
+            else -> number("$unknown AND ($v.txt ~ '^00+$') IS NOT TRUE", "$v.num <= ? AND coalesce($v.num_hi, $v.num) >= ?$current", num + slack, (r.value.numHi ?: num) - slack)
         }
+    }
+
+    /**
+     * The branches for a product that states several voltages: one of them has to answer, of the kind the tender asks for.
+     * When it does not say which, AC is meant, and a voltage the product has only as DC can be neither confirmed nor denied.
+     */
+    private fun severalVoltages(v: String, r: Requirement, num: Double, slack: Double, args: MutableList<Any>): String {
+        val (test, bound) = when (r.op) {
+            "eq", Requirement.UNDEFINED -> "abs(x - ?) <= $slack" to num
+            "gte" -> "x >= ?" to num - slack
+            "gt" -> "x > ?" to num + slack
+            else -> return ""
+        }
+        fun any(list: String): String { args += bound; return "EXISTS (SELECT 1 FROM unnest($list) x WHERE $test)" }
+        val several = "$v.num IS NULL AND $v.volts_ac IS NOT NULL"
+        val right = any(when (r.current) { "ac" -> "$v.volts_ac"; "dc" -> "$v.volts_dc"; else -> "CASE WHEN cardinality($v.volts_ac) > 0 THEN $v.volts_ac ELSE $v.volts_dc END" })
+        val unsure = if (r.op == Requirement.UNDEFINED) "TRUE" else if (r.current == null) any("$v.volts_dc") else "FALSE"
+        return "WHEN $several AND $right THEN 'C' WHEN $several AND $unsure THEN 'U' WHEN $several THEN 'D' "
     }
 
     companion object {

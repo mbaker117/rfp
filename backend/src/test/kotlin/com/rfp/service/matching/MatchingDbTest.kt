@@ -893,4 +893,28 @@ class MatchingDbTest(
         assertThat(match("coil_voltage_v" to "24 V DC", "poles" to 3).product?.id).isEqualTo(dc.id)
         assertThat(match("coil_voltage_v" to 120, "poles" to 3).product).isNull()
     }
+
+    @Test
+    fun `a product with several voltages answers with the one asked for, AC and DC apart`() {
+        define("voltage_v"); define("supply_voltage_v", "numeric", "gte")
+        product("block", "voltage_v" to "600V AC/300V DC", "supply_voltage_v" to "240V AC; 24V DC", "poles" to 3)
+        fun verdict(name: String, asked: Any): String {
+            val r = match(name to asked, "poles" to 3)
+            return if (r.product != null) r.verdict(name) else r.others().single()["attributeVerdicts"].single { it["attr"].asText() == name }["verdict"].asText()
+        }
+        listOf(600, "600 V AC", "300 V DC").forEach { assertThat(verdict("voltage_v", it)).describedAs("$it").isEqualTo("COMPLIANT") }
+        listOf(480, "600 V DC", "300 V AC").forEach { assertThat(verdict("voltage_v", it)).describedAs("$it").isEqualTo("DEVIATION") }
+        assertThat(verdict("voltage_v", 300)).describedAs("only as DC, and the tender does not say").isEqualTo("UNVERIFIABLE")
+        assertThat(verdict("supply_voltage_v", 120)).isEqualTo("COMPLIANT")
+        assertThat(verdict("supply_voltage_v", "120 V DC")).isEqualTo("DEVIATION")
+        assertThat(verdict("supply_voltage_v", 480)).isEqualTo("DEVIATION")
+    }
+
+    @Test
+    fun `one of several options is enough for a word`() {
+        val both = product("both", "mounting" to "Bolt-Down; DIN Rail", "poles" to 3)
+        product("bolt", "mounting" to "Bolt-Down", "poles" to 3)
+        assertThat(match("mounting" to "DIN rail", "poles" to 3).product?.id).isEqualTo(both.id)
+        assertThat(match("mounting" to "rail", "poles" to 3).status).isNotEqualTo("matched")
+    }
 }

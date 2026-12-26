@@ -867,6 +867,46 @@ class MatchingDbTest(
         assertThat(classes.propertiesInUse(listOf(mccb.id)).map { it[0] to it[1] }).containsExactlyInAnyOrder(mccb.id to "poles", mccb.id to "depth_mm")
     }
 
+    /** A switch class holding the wrong thing, a starter class holding the right one, and a kit that only mentions the size. */
+    private fun starters(): Product {
+        val tag = UUID.randomUUID().toString().take(8)
+        define("nema_rating")
+        product("Manual Motor Switch", "poles" to 3, "nema_rating" to "3R")
+        fun other(name: String, vararg specs: Pair<String, Any>) = classes.save(ProductClass(name = "$name-$tag")).let { c ->
+            specs.forEach { (n, v) -> defs.save(AttributeDef(productClass = c, name = n, label = n, datatype = if (v is Int) "numeric" else "text", matchOp = "eq")) }
+            products.save(Product(supplier = supplier, productClass = c, name = name, source = "upload", attributes = json.writeValueAsString(specs.toMap())))
+        }
+        other("Contact Kit", "compatible_size" to "M-0")
+        return other("Manual Motor Starter", "nema_size" to "M-0", "number_of_poles" to 3, "phase" to 3, "enclosure" to "No Enclosure")
+    }
+
+    private val starterLine = arrayOf<Pair<String, Any>>("phase" to 3, "poles" to 3, "enclosure" to "open", "nema_rating" to "M-0")
+
+    @Test
+    fun `when nothing fits, a size only another class states leads there, and a person confirms it`() {
+        val starter = starters()
+        val result = match(*starterLine, description = "Manual motor starter, size M-0")
+
+        assertThat(result.product?.id).isEqualTo(starter.id)
+        assertThat(Triple(result.status, result.reason, result.route)).isEqualTo(Triple("partial", "class_uncertain", "needs_review"))
+        assertThat(result.relaxations).containsExactly("enclosure")
+        assertThat(listOf("nema_size", "number_of_poles", "phase").map { result.verdict(it) }).containsOnly("COMPLIANT")
+        // Asked about the same product later, for a proposal or a document, the answer is the same.
+        assertThat(json.readTree(json.writeValueAsString(engine.check(result.line, listOf(starter.id))[starter.id]!!.results))).isEqualTo(json.readTree(result.attributeVerdicts))
+    }
+
+    @Test
+    fun `no other class is searched on weak evidence, or when a person chose the class`() {
+        starters()
+        assertThat(match("poles" to 5, "nema_rating" to "M-0", "depth_mm" to 10, "mounting" to "wall").status).describedAs("only the size fits").isEqualTo("not_found")
+        assertThat(match("poles" to 5, "phase" to 3, "enclosure" to "No Enclosure").status).describedAs("nothing but words and numbers").isEqualTo("not_found")
+        val line = lines.save(TenderLine(tender = tender, rawText = "x", description = "starter", productClass = mccb, attributes = json.writeValueAsString(starterLine.toMap()), reviewedAt = java.time.Instant.now()))
+        em.flush(); engine.matchTender(tender, listOf(supplier.id)); em.flush()
+        assertThat(results.findByLineId(line.id)!!.status).describedAs("chosen by a person").isEqualTo("not_found")
+        product("Switch M-0", "poles" to 2, "nema_rating" to "M-0")
+        assertThat(match(*starterLine).product?.name).describedAs("the size is known where the line was read").isNotEqualTo("Manual Motor Starter")
+    }
+
     @Test
     fun `50-60 Hz is compared as what it says`() {
         val both = product("both", "mounting" to "50/60", "poles" to 3)

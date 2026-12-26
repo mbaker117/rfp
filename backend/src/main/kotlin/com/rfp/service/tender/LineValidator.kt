@@ -150,9 +150,6 @@ class LineValidator(classes: List<KnownClass>, private val confidenceFloor: Doub
         return same.singleOrNull()?.let { said.copy(name = it.name) } ?: said
     }
 
-    /** The name without words that add nothing: `poles` is `number_of_poles`, and `frame_designation` is `frame`. */
-    private fun words(name: String): List<String> = name.lowercase().split('_').let { all -> (all - FILLERS).ifEmpty { all } }
-
     /** A measured value under a name the class lacks, while the class has an empty attribute of the same kind. */
     private fun unmapped(attribute: LineAttribute, all: List<LineAttribute>, known: KnownClass): Boolean {
         if (attribute.unit == null || known.attributes.any { it.name == attribute.name }) return false
@@ -246,6 +243,9 @@ class LineValidator(classes: List<KnownClass>, private val confidenceFloor: Doub
 
     companion object {
         const val DEFAULT_CONFIDENCE_FLOOR = 0.7
+
+        /** The name without words that add nothing: `poles` is `number_of_poles`, and `frame_designation` is `frame`. */
+        internal fun words(name: String): List<String> = name.lowercase().split('_').let { all -> (all - FILLERS).ifEmpty { all } }
 
         /** The name without its unit: `static_pressure_in_wg` and `static_pressure_pa` are both `static_pressure`. */
         internal fun stem(name: String): String {

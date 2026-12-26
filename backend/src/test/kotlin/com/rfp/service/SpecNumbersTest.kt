@@ -31,4 +31,11 @@ class SpecNumbersTest {
         assertThat(SpecNumbers.parse(null)).isNull()
         assertThat(SpecNumbers.parse(true)).isNull()
     }
+
+    @Test
+    fun `a row of zeros is a size, not the number zero`() {
+        assertThat(SpecNumbers.parse("0")).isEqualTo(0.0)
+        assertThat(SpecNumbers.parse("0.5")).isEqualTo(0.5)
+        assertThat(listOf("00", "000", "0000").map { SpecNumbers.parse(it) }).containsOnlyNulls()
+    }
 }

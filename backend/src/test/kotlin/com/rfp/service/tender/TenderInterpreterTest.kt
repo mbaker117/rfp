@@ -210,6 +210,17 @@ class TenderInterpreterTest {
     }
 
     @Test
+    fun `a property under a wordier name is the class's own, and a different one is not`() {
+        val starter = TenderInterpreter(listOf(KnownClass("Starter", listOf(KnownAttribute("number_of_poles", "numeric", null), KnownAttribute("frame", "text", null), KnownAttribute("frame_material", "text", null)))))
+        fun named(name: String, value: String) = run(listOf(row(1, "1.1", "Starter $value")),
+            """{"lines":[{"rows":[1],"class":"Starter","description":"Starter",${attribute(name, "\"$value\"", null, value)}}]}""", interpreter = starter).lines.single().canonical.keys
+
+        assertThat(named("poles", "3")).containsExactly("number_of_poles")
+        assertThat(named("frame_designation", "324T")).containsExactly("frame")
+        listOf("frame_size", "frame_type", "coil_poles").forEach { assertThat(named(it, "324T")).containsExactly(it) }
+    }
+
+    @Test
     fun `a number word is a number where the class wants one`() {
         assertThat(one("MCCB double pole", attribute("poles", "\"double\"", null, "double pole")).canonical["poles"]).isEqualTo(2L)
     }

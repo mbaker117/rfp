@@ -142,21 +142,16 @@ class LineValidator(classes: List<KnownClass>, private val confidenceFloor: Doub
      * name it would be compared with nothing, and no one would know.
      */
     private fun mapped(said: LineAttribute, known: KnownClass?): LineAttribute {
-        if (known == null || said.unit == null || known.attributes.any { it.name == said.name }) return said
+        if (known == null || known.attributes.any { it.name == said.name }) return said
+        known.attributes.filter { words(it.name) == words(said.name) }.singleOrNull()?.let { return said.copy(name = it.name) }
+        if (said.unit == null) return said
         val dimension = Units.dimension(said.unit) ?: return said
         val same = known.attributes.filter { it.unit != null && Units.dimension(it.unit) == dimension && stem(it.name) == stem(said.name) }
         return same.singleOrNull()?.let { said.copy(name = it.name) } ?: said
     }
 
-    /** The name without its unit: `static_pressure_in_wg` and `static_pressure_pa` are both `static_pressure`. */
-    private fun stem(name: String): String {
-        val parts = name.split('_')
-        val size = (minOf(3, parts.size - 1) downTo 1).firstOrNull { n ->
-            val suffix = parts.takeLast(n)
-            suffix.joinToString("_") in UNIT_SUFFIXES || Units.dimension(suffix.joinToString(" ")) != null
-        } ?: 0
-        return parts.dropLast(size).joinToString("_")
-    }
+    /** The name without words that add nothing: `poles` is `number_of_poles`, and `frame_designation` is `frame`. */
+    private fun words(name: String): List<String> = name.lowercase().split('_').let { all -> (all - FILLERS).ifEmpty { all } }
 
     /** A measured value under a name the class lacks, while the class has an empty attribute of the same kind. */
     private fun unmapped(attribute: LineAttribute, all: List<LineAttribute>, known: KnownClass): Boolean {
@@ -252,9 +247,22 @@ class LineValidator(classes: List<KnownClass>, private val confidenceFloor: Doub
     companion object {
         const val DEFAULT_CONFIDENCE_FLOOR = 0.7
 
+        /** The name without its unit: `static_pressure_in_wg` and `static_pressure_pa` are both `static_pressure`. */
+        internal fun stem(name: String): String {
+            val parts = name.split('_')
+            val size = (minOf(3, parts.size - 1) downTo 1).firstOrNull { n ->
+                val suffix = parts.takeLast(n)
+                suffix.joinToString("_") in UNIT_SUFFIXES || Units.dimension(suffix.joinToString(" ")) != null
+            } ?: 0
+            return parts.dropLast(size).joinToString("_")
+        }
+
         private val COUNTED_ELSEWHERE = setOf(ColumnRole.ITEM, ColumnRole.QTY, ColumnRole.UNIT, ColumnRole.PRICE)
         /** Not the 2 of mm2 or the 3 of m3/h: a digit straight after a letter is part of a unit or a code. */
         private val FIGURE = Regex("""(?<![\p{L}\d.,])\d+(?:[.,]\d+)*""")
+
+        /** Not "size", "type" or "rating": those can tell two properties apart. */
+        private val FILLERS = setOf("number", "of", "designation", "nominal", "value")
 
         /** Unit suffixes that are not spelled as a unit is printed. */
         private val UNIT_SUFFIXES = setOf("m3h", "in_wg", "mm2", "awg", "ls")

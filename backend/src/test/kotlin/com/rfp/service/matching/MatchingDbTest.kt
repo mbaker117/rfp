@@ -859,6 +859,15 @@ class MatchingDbTest(
     }
 
     @Test
+    fun `the properties a class uses are those its products state, a reviewer's included`() {
+        val stated = product("a", "poles" to 4)
+        jdbc.update("UPDATE product SET attributes = attributes || '{\"mounting\": null}' WHERE id = ?", stated.id.also { em.flush() })
+        attributes.save(ProductAttribute(productId = stated.id, attrDefId = defs.findByProductClassId(mccb.id).single { it.name == "depth_mm" }.id, valueNum = BigDecimal(80), provenance = Provenance.HUMAN))
+        em.flush()
+        assertThat(classes.propertiesInUse(listOf(mccb.id)).map { it[0] to it[1] }).containsExactlyInAnyOrder(mccb.id to "poles", mccb.id to "depth_mm")
+    }
+
+    @Test
     fun `50-60 Hz is compared as what it says`() {
         val both = product("both", "mounting" to "50/60", "poles" to 3)
         product("one", "mounting" to "0.8333333333333334", "poles" to 3)

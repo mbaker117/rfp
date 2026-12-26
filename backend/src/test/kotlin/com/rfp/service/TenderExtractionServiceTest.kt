@@ -36,6 +36,7 @@ class TenderExtractionServiceTest {
     )
 
     private val tender = Tender(id = 1L, userId = 1L, filename = "boq.xlsx", fileType = "xlsx")
+    private var inUse = listOf<String>()
     private val savedLines = mutableListOf<TenderLine>()
     private val savedTenders = mutableListOf<Tender>()
     private val roles = listOf(ColumnRole.ITEM, ColumnRole.DESCRIPTION, ColumnRole.QTY, ColumnRole.UNIT)
@@ -46,6 +47,7 @@ class TenderExtractionServiceTest {
         every { tenderRepo.save(capture(savedTenders)) } answers { firstArg() }
         every { tenderLineRepo.save(capture(savedLines)) } answers { firstArg() }
         every { productClassRepo.findAll() } returns listOf(mccb)
+        every { productClassRepo.propertiesInUse(listOf(10L)) } answers { inUse.map { arrayOf<Any>(10L, it) } }
         every { attrDefRepo.findByProductClassId(10L) } returns
             listOf(AttributeDef(id = 1L, productClass = mccb, name = "rated_current_a", label = "In", datatype = "numeric", matchOp = "gte", canonicalUnit = "A"))
         every { documentStore.register(any(), any(), any(), any(), any(), any(), any(), any()) } returns
@@ -79,6 +81,23 @@ class TenderExtractionServiceTest {
         assertThat(savedTenders.last().documentId).isEqualTo(77L)
         assertThat(savedTenders.last().extractionReport).contains("\"issues\":[]", "\"cost_usd\":0.0412")
         verify { matchingService.matchAsync(1L) }
+    }
+
+    @Test
+    fun `the model is offered only the properties the catalog's products state`() {
+        val mccb = ProductClass(id = 10L, name = "MCCB")
+        fun def(name: String, required: Boolean = false, safety: Boolean? = null) =
+            AttributeDef(productClass = mccb, name = name, label = name, datatype = "text", matchOp = "eq", required = required, safetyCritical = safety)
+        every { attrDefRepo.findByProductClassId(10L) } returns
+            listOf(def("frame"), def("frame_designation"), def("depth_m"), def("standard_no", required = true), def("fire_class", safety = true),
+                def("breaking_capacity_ka"), def("max_pressure_pa"), def("max_pressure_psi"))
+        val prompts = mutableListOf<String>()
+        every { llmService.readTenderWindow(capture(prompts), any()) } returns LlmResponse(answer, truncated = false)
+        fun classLine(): String { service.extract(1L, byteArrayOf(1), "xlsx", emptyList()); return prompts.last().lines().single { it.startsWith("MCCB: ") } }
+
+        assertThat(classLine()).describedAs("no products yet").isEqualTo("MCCB: frame, frame_designation, depth_m, standard_no, fire_class, breaking_capacity_ka, max_pressure_pa, max_pressure_psi")
+        inUse = listOf("frame", "item_no", "max_pressure_psi")
+        assertThat(classLine()).describedAs("a safety matter nobody states is still asked about by its own name").isEqualTo("MCCB: frame, standard_no, fire_class, breaking_capacity_ka, max_pressure_psi")
     }
 
     @Test

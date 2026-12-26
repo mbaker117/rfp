@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.rfp.domain.*
 import com.rfp.repository.*
 import com.rfp.service.catalog.DocumentStore
+import com.rfp.service.matching.SafetyCritical
 import com.rfp.service.tender.*
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
@@ -62,9 +63,8 @@ open class TenderExtractionService(
 
     fun runExtraction(tender: Tender, structure: TenderStructure): TenderExtraction {
         val classes = productClassRepo.findAll()
-        val known = classes.map { pc ->
-            KnownClass(pc.name, attrDefRepo.findByProductClassId(pc.id).map(KnownAttribute::of))
-        }
+        val inUse = if (classes.isEmpty()) emptyMap() else productClassRepo.propertiesInUse(classes.map { it.id }).groupBy({ (it[0] as Number).toLong() }, { it[1] as String })
+        val known = classes.map { pc -> KnownClass(pc.name, offered(attrDefRepo.findByProductClassId(pc.id), inUse[pc.id].orEmpty().toSet()).map(KnownAttribute::of)) }
         val extraction = TenderInterpreter(known, windowRows, windowChars, confidenceFloor)
             .interpret(structure, windowReader)
         log.info(
@@ -76,6 +76,18 @@ open class TenderExtractionService(
         extraction.lines.forEachIndexed { index, line -> tenderLineRepo.save(entity(tender, line, classByName[line.className], index)) }
         return extraction
     }
+
+    /**
+     * The properties a tender may be read into. A class also defines some that none of its products states, often a second
+     * name for one they do (`frame_designation` beside `frame`, `bore_dia_m` beside `bore_dia_in`), and a requirement filed
+     * there matches nothing. One a person insists on stays, and so does everything while the class has no products. A safety
+     * matter stays too, unless the products state the same thing in another unit: under a name of the model's own it might
+     * not be recognised as one.
+     */
+    private fun offered(defs: List<AttributeDef>, inUse: Set<String>): List<AttributeDef> =
+        if (inUse.isEmpty()) defs else inUse.map(LineValidator::stem).toSet().let { stated ->
+            defs.filter { it.name in inUse || it.required || it.safetyCritical ?: (SafetyCritical.byName(it.name) && LineValidator.stem(it.name) !in stated) }
+        }
 
     private fun entity(tender: Tender, line: TenderLineDraft, productClass: ProductClass?, index: Int): TenderLine {
         val attributes = MatcherView.of(line.canonical, line.brands, productClass, schemaService)

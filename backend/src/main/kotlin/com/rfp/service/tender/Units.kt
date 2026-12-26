@@ -29,13 +29,13 @@ object Units {
         Unit("power", 1.0, 0.0, "w", "watt", "watts", "واط"), Unit("power", 1000.0, 0.0, "kw", "كيلوواط", "ك.و"), Unit("power", 1e6, 0.0, "mw"),
         Unit("power", 745.6999, 0.0, "hp", "bhp", "حصان"),
         Unit("apparent", 1.0, 0.0, "va"), Unit("apparent", 1000.0, 0.0, "kva"), Unit("apparent", 1e6, 0.0, "mva"),
-        Unit("frequency", 1.0, 0.0, "hz"), Unit("frequency", 1000.0, 0.0, "khz"), Unit("frequency", 1e6, 0.0, "mhz"),
+        Unit("frequency", 1.0, 0.0, "hz", "هرتز", "هيرتز"), Unit("frequency", 1000.0, 0.0, "khz"), Unit("frequency", 1e6, 0.0, "mhz"),
         Unit("temperature", 1.0, 0.0, "°c", "c", "degc", "deg c", "ºc"), Unit("temperature", 5.0 / 9, -160.0 / 9, "°f", "f", "degf", "deg f", "ºf"),
         Unit("resistance", 1.0, 0.0, "ω", "ohm", "ohms"), Unit("resistance", 1000.0, 0.0, "kω", "kohm"), Unit("resistance", 1e6, 0.0, "mω", "mohm"),
         Unit("mass", 1.0, 0.0, "kg", "كغم", "كغ"), Unit("mass", 0.001, 0.0, "g"), Unit("mass", 1000.0, 0.0, "ton", "tonne", "tonnes"), Unit("mass", 0.45359237, 0.0, "lb", "lbs"),
         Unit("time", 1.0, 0.0, "s", "sec", "second", "seconds"), Unit("time", 60.0, 0.0, "min", "minute", "minutes"), Unit("time", 3600.0, 0.0, "h", "hr", "hour", "hours"),
         Unit("volume", 1.0, 0.0, "l", "ltr", "litre", "litres", "liter", "liters", "لتر"), Unit("volume", 1000.0, 0.0, "m3", "cum", "م3"), Unit("volume", 3.785412, 0.0, "gal", "gallon", "gallons"),
-        Unit("sound", 1.0, 0.0, "db", "dba", "db(a)"), Unit("speed", 1.0, 0.0, "rpm", "r/min"), Unit("colour", 1.0, 0.0, "k", "kelvin"),
+        Unit("sound", 1.0, 0.0, "db", "dba", "db(a)"), Unit("speed", 1.0, 0.0, "rpm", "r.p.m", "r/min", "rev/min", "دورة في الدقيقة", "دورة بالدقيقة", "دورة/دقيقة", "دورة / دقيقة", "لفة في الدقيقة", "لفة بالدقيقة", "لفة/دقيقة"), Unit("colour", 1.0, 0.0, "k", "kelvin"),
         Unit("flux", 1.0, 0.0, "lm", "lumen", "lumens"), Unit("percent", 1.0, 0.0, "%", "percent", "pct"),
     )
     private val byName = measures.flatMap { unit -> unit.names.map { it to unit } }.toMap()

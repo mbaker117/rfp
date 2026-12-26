@@ -63,7 +63,8 @@ object Grounding {
     /** The number a word like "twin" or "single" stands for, when the text is exactly that word. */
     fun numberWord(text: String): Double? = NUMBER_WORDS[normalize(text)]
 
-    fun statesNumber(value: Double, text: String): Boolean = numbersIn(text).any { same(it, value) }
+    fun statesNumber(value: Double, text: String): Boolean = numbersIn(text).any { same(it, value) } ||
+        FRACTION.findAll(normalize(text)).any { m -> SpecNumbers.parse(m.value)?.let { SpecNumbers.isRounded(value, it) } ?: false }
 
     /** Whether every number in [text] is also in [source]: a description may rephrase, but not introduce a figure. */
     fun addsNoNumber(text: String, source: String): Boolean {

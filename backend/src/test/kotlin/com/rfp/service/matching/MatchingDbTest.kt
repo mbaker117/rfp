@@ -850,6 +850,15 @@ class MatchingDbTest(
     }
 
     @Test
+    fun `a third of a horsepower is found however the catalog rounds it, and a sixth is another motor`() {
+        define("power_hp", "numeric")
+        product("sixth", "power_hp" to 0.166)
+        val third = product("third", "power_hp" to 0.33)
+        assertThat(match("power_hp" to 0.3333).let { it.status to it.product?.id }).isEqualTo("matched" to third.id)
+        assertThat(match("power_hp" to 0.1667).product?.name).isEqualTo("sixth")
+    }
+
+    @Test
     fun `50-60 Hz is compared as what it says`() {
         val both = product("both", "mounting" to "50/60", "poles" to 3)
         product("one", "mounting" to "0.8333333333333334", "poles" to 3)

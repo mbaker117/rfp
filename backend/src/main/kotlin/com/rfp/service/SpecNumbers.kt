@@ -1,5 +1,8 @@
 package com.rfp.service
 
+import java.math.BigDecimal
+import java.math.RoundingMode
+
 /**
  * Reads a spec value as a number: plain numbers, numeric strings, and the mixed fractions catalogs print
  * ("13 3/8", "12 3⁄8" with the fraction slash, "1-7/8", "5/8"). Only proper fractions with catalog-style
@@ -15,6 +18,8 @@ object SpecNumbers {
     private val FRACTION = Regex("""^(\d+)/(\d+)$""")
     private const val MAX_DENOMINATOR = 64
     private const val TENTHS = 10
+    /** 1/64 is 0.015625. */
+    private const val MAX_WRITTEN_OUT = 6
     private val ZEROS = Regex("0{2,}")
 
     /** A size written as a row of zeros, which only its text tells apart from the others. */
@@ -35,6 +40,18 @@ object SpecNumbers {
             return fraction(m.groupValues[2], m.groupValues[3])?.let { whole + it }
         }
         return null
+    }
+
+    /**
+     * Whether [value] is [exact] cut or rounded to the two or more decimals it is written with: 0.333 is 1/3, which no decimal
+     * writes out. A fraction that a decimal does write out, such as 1/8, has to be given in full.
+     */
+    fun isRounded(value: Double, exact: Double): Boolean {
+        if (!value.isFinite() || !exact.isFinite()) return false
+        val said = BigDecimal.valueOf(value)
+        val full = BigDecimal.valueOf(exact)
+        return said.scale() in 2 until full.scale() && full.scale() > MAX_WRITTEN_OUT &&
+            listOf(RoundingMode.HALF_UP, RoundingMode.DOWN).any { full.setScale(said.scale(), it).compareTo(said) == 0 }
     }
 
     private fun fraction(numerator: String, denominator: String): Double? {

@@ -11,10 +11,23 @@ object SafetyCritical {
     private val NAMES = Regex("""(^|_)(breaking_capacity|short_circuit|interrupting_rating|voltage|pressure_rating|working_pressure|max_pressure|ip_rating|insulation_class|fire_rating|hazardous|explosion)""")
 }
 
+/**
+ * The speed a motor runs at. More of it is not better: a pump on a 3,520 rpm motor instead of a 1,750 rpm one is driven at
+ * twice its speed. Decided here because a model fills in `attribute_def.match_op`, and often reads a speed as "at least".
+ */
+object RunningSpeed {
+    fun of(def: AttributeDef): Boolean = NAMEPLATE.matches(def.name) || (NOMINAL.matches(def.name) && MOTOR.containsMatchIn(def.productClass.name))
+
+    private val NAMEPLATE = Regex("""(motor_)?nameplate_(speed_)?rpm""")
+    /** On a coupling or a grinding wheel the same names are a limit, so they count only for a motor. */
+    private val NOMINAL = Regex("""((motor|rated|nominal|full_load|output|shaft)_)*(speed_)?rpm""")
+    private val MOTOR = Regex("""motors?$""", RegexOption.IGNORE_CASE)
+}
+
 /** One thing the tender asks for, ready to be compared. */
 data class Requirement(
     val name: String,
-    /** `eq`, `gte`, `lte`, `gt`, `lt`, `range_contains`, `superset`, `brand` or [UNDEFINED]. */
+    /** `eq`, `gte`, `lte`, `gt`, `lt`, `range_contains`, `superset`, `brand`, [NEAR] or [UNDEFINED]. */
     val op: String,
     val value: IndexValue,
     /** As the line states it, for display. */
@@ -44,6 +57,8 @@ data class Requirement(
         const val BRAND = "brand"
         /** A number whose property the class does not define: nobody has said whether more of it is better or worse. */
         const val UNDEFINED = "undefined"
+        /** About the number asked for, see [RunningSpeed]. */
+        const val NEAR = "near"
 
         /**
          * [attributes] is the matcher's view of the line; [contract] the full Line Contract, which knows whether the
@@ -65,6 +80,8 @@ data class Requirement(
                     // The tender's own "min." or "max." outranks the usual sense of the property.
                     comparators[asked] in STATED && value.num != null -> comparators.getValue(asked)
                     def == null && value.num != null -> UNDEFINED
+                    // A class that asks for exactly this speed, as gearmotors do, is left at that.
+                    def != null && def.matchOp != "eq" && RunningSpeed.of(def) -> NEAR
                     else -> def?.matchOp ?: "eq"
                 }
                 // "At least" means nothing for a word, so such a pair is compared for equality.
@@ -83,6 +100,6 @@ data class Requirement(
         }
 
         private val STATED = setOf("gte", "lte", "gt", "lt")
-        internal val NUMERIC = STATED + "range_contains"
+        internal val NUMERIC = STATED + "range_contains" + NEAR
     }
 }

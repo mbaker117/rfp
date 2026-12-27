@@ -209,6 +209,44 @@ class TenderInterpreterTest {
         assertThat(pipe("working_pressure", "4", "bar").reasons).describedAs("the class has no pressure to confuse it with").isEmpty()
     }
 
+    /** Fuses say `fuse_action: Time-Delay`; the class beside them says `time_delay: yes`. */
+    private val fuses = TenderInterpreter(listOf(
+        KnownClass("Fuse", listOf(KnownAttribute("fuse_action", "text", null), KnownAttribute("end_type", "text", null), KnownAttribute("body_type", "text", null)), otherNames = setOf("rejection")) { phrase ->
+            when (phrase) { "timedelay" -> listOf("fuse_action" to "Time-Delay", "fuse_action" to "time delay"); "bladed" -> listOf("end_type" to "Bladed", "body_type" to "Bladed"); else -> emptyList() }
+        },
+        KnownClass("Class RK1 Fuse", listOf(KnownAttribute("time_delay", "bool", null), KnownAttribute("bladed", "bool", null), KnownAttribute("rejection", "bool", null))),
+    ))
+
+    private fun fuse(attributes: String, text: String = "Fuse 30 A time-delay bladed rejection", className: String = "Fuse") =
+        run(listOf(row(1, "1", text)), """{"lines":[{"rows":[1],"class":"$className","description":"fuse",$attributes}]}""", interpreter = fuses).lines.single().let { it.canonical to (it.reasons - FIGURE_UNREAD) }
+
+    @Test
+    fun `a yes-or-no name of another class becomes the property whose value it is`() {
+        val moved = mapOf("fuse_action" to "Time-Delay") to emptySet<ReviewReason>()
+        assertThat(fuse(attribute("time_delay", "true", null, "time-delay"))).isEqualTo(moved)
+        assertThat(fuse(attribute("time_delay", "\"time-delay\"", null, "time-delay"))).isEqualTo(moved)
+        assertThat(fuse(attribute("time_delay", "true", null, "time-delay"), className = "Class RK1 Fuse")).isEqualTo(mapOf("time_delay" to true) to emptySet<ReviewReason>())
+    }
+
+    @Test
+    fun `a name of another class that the catalog does not settle is kept and flagged`() {
+        assertThat(fuse(attribute("bladed", "true", null, "bladed"))).describedAs("two properties say it").isEqualTo(mapOf("bladed" to true) to setOf(ATTRIBUTE_UNMAPPED))
+        assertThat(fuse(attribute("time_delay", "false", null, "time-delay"))).describedAs("not a value").isEqualTo(mapOf("time_delay" to false) to setOf(ATTRIBUTE_UNMAPPED))
+        val both = """"attributes":[{"name":"fuse_action","value":"bladed","confidence":0.9,"source_span":"bladed"},{"name":"time_delay","value":true,"confidence":0.9,"source_span":"time-delay"}]"""
+        assertThat(fuse(both)).describedAs("the property already says something else").isEqualTo(mapOf("fuse_action" to "bladed", "time_delay" to true) to setOf(ATTRIBUTE_UNMAPPED))
+        // A known second name, and a name no class has, are not confusions.
+        assertThat(fuse(attribute("rejection", "true", null, "rejection")).second).isEmpty()
+        assertThat(fuse(attribute("colour_coded", "true", null, "time-delay")).second).isEmpty()
+    }
+
+    @Test
+    fun `what a line inherits is named as its own class names it`() {
+        val rows = listOf(row(1, "1", "Fuse RK1 time-delay"), row(2, "2", "Fuse, same as item 1"))
+        val result = run(rows, """{"lines":[{"rows":[1],"class":"Class RK1 Fuse","description":"a",${attribute("time_delay", "true", null, "time-delay")}},{"rows":[2],"class":"Fuse","description":"b","inherit_from":"1"}]}""", interpreter = fuses)
+        assertThat(result.lines[1].canonical).isEqualTo(mapOf("fuse_action" to "Time-Delay"))
+        assertThat(result.lines[1].reasons).doesNotContain(ATTRIBUTE_UNMAPPED)
+    }
+
     @Test
     fun `a property under a wordier name is the class's own, and a different one is not`() {
         val starter = TenderInterpreter(listOf(KnownClass("Starter", listOf(KnownAttribute("number_of_poles", "numeric", null), KnownAttribute("frame", "text", null), KnownAttribute("frame_material", "text", null)))))

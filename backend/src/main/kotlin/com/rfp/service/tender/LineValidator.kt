@@ -12,6 +12,7 @@ import java.math.BigDecimal
 class LineValidator(classes: List<KnownClass>, private val confidenceFloor: Double = DEFAULT_CONFIDENCE_FLOOR) {
 
     private val classesByName = classes.associateBy { it.name.lowercase() }
+    private val allNames = classes.flatMap { c -> c.attributes.map { it.name } }.toSet()
 
     fun validate(answer: AnswerLine, rows: List<SourceRow>): TenderLineDraft {
         val evidence = rows.joinToString(" | ") { it.evidence }
@@ -24,7 +25,7 @@ class LineValidator(classes: List<KnownClass>, private val confidenceFloor: Doub
         if (Injection.isAttempt(evidence)) reasons += INJECTION_ATTEMPT_DETECTED
 
         val known = answer.className?.let { classesByName[it.trim().lowercase()] }
-        val attributes = answer.attributes.map { mapped(it, known) }
+        val attributes = named(answer.attributes.map { mapped(it, known) }, known, reasons)
             .mapNotNull { checkAttribute(it, evidence, rows, known, reasons) }.distinctBy { it.name }
             .let { it + standardAttribute(it, answer, known, evidence) }
         if (known != null && attributes.any { unmapped(it, attributes, known) }) reasons += ATTRIBUTE_UNMAPPED
@@ -66,6 +67,12 @@ class LineValidator(classes: List<KnownClass>, private val confidenceFloor: Doub
     fun canonical(attributes: List<LineAttribute>, className: String?): Pair<Map<String, Any>, Set<ReviewReason>> {
         val reasons = mutableSetOf<ReviewReason>()
         return canonical(attributes, className?.let { classesByName[it.lowercase()] }, reasons) to reasons
+    }
+
+    /** [attributes] under the names of [className], for what a line takes over from a line of another class. */
+    fun named(attributes: List<LineAttribute>, className: String?): Pair<List<LineAttribute>, Set<ReviewReason>> {
+        val reasons = mutableSetOf<ReviewReason>()
+        return named(attributes, className?.let { classesByName[it.lowercase()] }, reasons).distinctBy { it.name } to reasons
     }
 
     // ---------------------------------------------------------------- quantity
@@ -149,6 +156,26 @@ class LineValidator(classes: List<KnownClass>, private val confidenceFloor: Doub
         val same = known.attributes.filter { it.unit != null && Units.dimension(it.unit) == dimension && stem(it.name) == stem(said.name) }
         return same.singleOrNull()?.let { said.copy(name = it.name) } ?: said
     }
+
+    /**
+     * A name that belongs to another class. One kind of fuse says `time_delay: yes`, the next `fuse_action: Time-Delay`, and
+     * under the wrong one the requirement is compared with nothing. It moves when the name is itself a value of exactly one
+     * property of the class; otherwise a person has to look. A measured value is left to [mapped] and [unmapped], and a name
+     * no class has is simply something the catalog does not describe.
+     */
+    private fun named(attributes: List<LineAttribute>, known: KnownClass?, reasons: MutableSet<ReviewReason>): List<LineAttribute> {
+        if (known == null) return attributes
+        return attributes.map { said ->
+            if (said.unit != null || said.name !in allNames || said.name in known.otherNames || known.attributes.any { it.name == said.name }) return@map said
+            val phrase = letters(said.name)
+            val property = if (said.value != true && letters(said.value.toString()) != phrase) null
+                else known.stating(phrase).filter { (name, _) -> known.attributes.any { it.name == name } }.groupBy({ it.first }, { it.second }).entries.singleOrNull()
+            val taken = property != null && attributes.any { it.name == property.key && letters(it.value.toString()) != phrase }
+            if (property == null || taken) { reasons += ATTRIBUTE_UNMAPPED; said } else said.copy(name = property.key, value = property.value.first())
+        }
+    }
+
+    private fun letters(text: String): String = text.lowercase().filter { it.isLetterOrDigit() }
 
     /** A measured value under a name the class lacks, while the class has an empty attribute of the same kind. */
     private fun unmapped(attribute: LineAttribute, all: List<LineAttribute>, known: KnownClass): Boolean {

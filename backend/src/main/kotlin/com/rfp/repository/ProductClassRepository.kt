@@ -19,4 +19,13 @@ interface ProductClassRepository : JpaRepository<ProductClass, Long> {
         nativeQuery = true,
     )
     fun propertiesInUse(@org.springframework.data.repository.query.Param("ids") classIds: Collection<Long>): List<Array<Any>>
+
+    /** Property name and spelling, the commonest first, for every value of the class's products that is [phrase] once only its letters and digits are kept. */
+    @org.springframework.data.jpa.repository.Query(
+        value = """SELECT a.key, a.value FROM product p, jsonb_each_text(CASE WHEN jsonb_typeof(p.attributes) = 'object' THEN p.attributes ELSE '{}' END) a
+                   WHERE p.class_id = :id AND regexp_replace(lower(a.value), '[^a-z0-9]', '', 'g') = :phrase
+                   GROUP BY a.key, a.value ORDER BY count(*) DESC, a.key, a.value""",
+        nativeQuery = true,
+    )
+    fun propertiesStating(@org.springframework.data.repository.query.Param("id") classId: Long, @org.springframework.data.repository.query.Param("phrase") phrase: String): List<Array<Any>>
 }

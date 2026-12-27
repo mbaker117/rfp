@@ -101,6 +101,22 @@ class TenderExtractionServiceTest {
     }
 
     @Test
+    fun `a name borrowed from another class is looked up in the products of the line's own`() {
+        val other = ProductClass(id = 11L, name = "Plug-in Breaker"); val mccb = productClassRepo.findAll().single()
+        every { productClassRepo.findAll() } returns listOf(mccb, other)
+        every { productClassRepo.propertiesInUse(any()) } returns emptyList()
+        every { attrDefRepo.findByProductClassId(10L) } returns listOf(AttributeDef(id = 1L, productClass = mccb, name = "mounting", label = "M", datatype = "text", matchOp = "eq"))
+        every { attrDefRepo.findByProductClassId(11L) } returns listOf(AttributeDef(id = 2L, productClass = other, name = "no_substitution", label = "P", datatype = "bool", matchOp = "eq"))
+        every { productClassRepo.propertiesStating(10L, "nosubstitution") } returns listOf(arrayOf("mounting", "No Substitution"))
+        every { llmService.readTenderWindow(any(), any()) } returns LlmResponse(answer.replace(""""name":"rated_current_a","value":0.1,"unit":"kA","confidence":0.9,"source_span":"0.1 kA"""",
+            """"name":"no_substitution","value":true,"confidence":0.9,"source_span":"no substitution""""), truncated = false)
+
+        service.extract(1L, byteArrayOf(1), "xlsx", emptyList())
+
+        assertThat(savedLines[0].attributes).contains(""""mounting":"No Substitution"""").doesNotContain("no_substitution")
+    }
+
+    @Test
     fun `what is stored satisfies the published contract`() {
         every { llmService.readTenderWindow(any(), any()) } returns LlmResponse(answer, truncated = false)
         service.extract(1L, byteArrayOf(1), "xlsx", emptyList())

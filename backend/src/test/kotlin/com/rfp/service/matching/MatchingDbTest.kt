@@ -926,6 +926,14 @@ class MatchingDbTest(
         assertThat(classes.propertiesInUse(listOf(mccb.id)).map { it[0] to it[1] }).containsExactlyInAnyOrder(mccb.id to "poles", mccb.id to "depth_mm")
     }
 
+    @Test
+    fun `the property a phrase is a value of is found however it is written, the usual spelling first`() {
+        product("a", "mounting" to "Plug-In"); product("b", "mounting" to "Plug-In"); product("c", "mounting" to "plug in", "poles" to 3); product("d", "certifications" to "plug-in unit")
+        em.flush()
+        assertThat(classes.propertiesStating(mccb.id, "plugin").map { it[0] to it[1] }).containsExactly("mounting" to "Plug-In", "mounting" to "plug in")
+        assertThat(classes.propertiesStating(mccb.id, "drawout")).isEmpty()
+    }
+
     /** A switch class holding the wrong thing, a starter class holding the right one, and a kit that only mentions the size. */
     private fun starters(): Product {
         val tag = UUID.randomUUID().toString().take(8)

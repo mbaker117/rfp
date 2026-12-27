@@ -77,7 +77,7 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
         if (num == null) return case("$v.txt IS NULL",
             "$v.match_key = ? OR ? = ANY (regexp_split_to_array($v.match_key, '\\s*;\\s*'))", r.value.key, r.value.key)
         // Unit conversion leaves rounding behind: 4 in is 101.6 mm however many decimals either side kept.
-        val slack = maxOf(Math.abs(num) * TOLERANCE, 1e-9)
+        val slack = maxOf(Math.abs(num) * (if (r.op == Requirement.NEAR) NEARBY else TOLERANCE), 1e-9)
         val several = severalVoltages(v, r, num, slack, args)
         val unknown = "$v.num IS NULL"
         // 24 V DC is not 24 V AC. A product that states neither is taken at its number.
@@ -120,6 +120,11 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
         /** "Schneider" and "Schneider Electric" are one make; "ABB" and "ABBA" are not. */
         private const val SAME_MAKE = "(i.brand = ? OR starts_with(i.brand, ? || ' ') OR starts_with(?, i.brand || ' '))"
         private const val TOLERANCE = 1e-4
+        /**
+         * A tender often gives the speed of the field (1,800), and the motor's plate the speed under load (1,725). In a real
+         * catalog that is up to a twentieth; at one mains frequency the next standard speed is several times further away.
+         */
+        private const val NEARBY = 0.05
         private val ANSWERS = mapOf("C" to Answer.COMPLIANT, "D" to Answer.DEVIATION, "U" to Answer.UNVERIFIABLE)
     }
 }

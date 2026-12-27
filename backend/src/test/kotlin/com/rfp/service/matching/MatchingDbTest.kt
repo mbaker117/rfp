@@ -859,6 +859,47 @@ class MatchingDbTest(
     }
 
     @Test
+    fun `a motor turns at about the speed asked for, not at any higher one`() {
+        define("nameplate_rpm", "numeric", "gte")
+        product("two pole", "nameplate_rpm" to 3520)
+        product("six pole", "nameplate_rpm" to 1140)
+        assertThat(match("nameplate_rpm" to 1750).product).isNull()
+        val four = product("four pole", "nameplate_rpm" to 1765)
+        val result = match("nameplate_rpm" to 1750)
+        assertThat(result.status to result.product?.id).isEqualTo("matched" to four.id)
+        // The speed of the field, as many tenders give it: the motor itself runs up to a twentieth slower.
+        assertThat(match("nameplate_rpm" to 1800).product?.id).isEqualTo(four.id)
+        assertThat(match("nameplate_rpm" to 1200).product?.name).isEqualTo("six pole")
+        assertThat(match("nameplate_rpm" to 1500).product).isNull()
+    }
+
+    @Test
+    fun `a wrong speed is a wrong value, and a speed the tender calls a minimum is one`() {
+        define("nameplate_rpm", "numeric", "gte"); define("frame")
+        product("fast", "nameplate_rpm" to 3520, "frame" to "56C", "poles" to 3)
+        val wrong = match("nameplate_rpm" to 1750, "frame" to "56C", "poles" to 3)
+        assertThat(wrong.status to wrong.verdict("nameplate_rpm")).isEqualTo("partial" to "DEVIATION")
+        assertThat(wrong.results().getValue("nameplate_rpm")["cause"].asText()).isEqualTo("wrong_value")
+        assertThat(wrong.results().getValue("nameplate_rpm")["required"].asText()).isEqualTo("1750")
+        val least = match("nameplate_rpm" to 1750, "frame" to "56C", "poles" to 3, contract = """{"attributes":[{"name":"nameplate_rpm","comparator":"gte"}]}""")
+        assertThat(least.status).isEqualTo("matched")
+    }
+
+    @Test
+    fun `only a running speed is compared that way, a limit keeps its meaning`() {
+        fun op(name: String, className: String, value: Any = 1750, defined: String = "gte") = Requirement.of(mapOf(name to value), null,
+            mapOf(name to AttributeDef(productClass = ProductClass(name = className), name = name, label = name, datatype = "numeric", matchOp = defined))).single().op
+        listOf("nameplate_rpm", "speed_rpm", "rated_speed_rpm", "rpm", "output_rpm").forEach { assertThat(op(it, "DC Gearmotor")).describedAs(it).isEqualTo("near") }
+        assertThat(op("nameplate_rpm", "AC Gearmotor", defined = "eq")).isEqualTo("eq")
+        assertThat(op("max_speed_rpm", "AC Motor")).isEqualTo("gte")
+        assertThat(op("speeds", "AC Motor", 2)).isEqualTo("gte")
+        listOf("max_speed_rpm" to "Rigid Shaft Coupling", "speed_rpm" to "Rigid Shaft Coupling", "hp_at_1750_rpm" to "Coupling Element", "rated_rpm" to "Grinding Wheel").forEach { (n, c) -> assertThat(op(n, c)).describedAs(n).isEqualTo("gte") }
+        // Two speeds are two speeds, and a range is a range.
+        assertThat(op("nameplate_rpm", "AC Motor", "1725/1140")).isEqualTo("eq")
+        assertThat(op("nameplate_rpm", "AC Motor", "1000-1800")).isEqualTo("range_contains")
+    }
+
+    @Test
     fun `the properties a class uses are those its products state, a reviewer's included`() {
         val stated = product("a", "poles" to 4)
         jdbc.update("UPDATE product SET attributes = attributes || '{\"mounting\": null}' WHERE id = ?", stated.id.also { em.flush() })

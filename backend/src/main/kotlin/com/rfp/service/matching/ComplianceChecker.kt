@@ -49,7 +49,7 @@ data class ComplianceVerdict(
 
     companion object {
         /** Raise it when the same line and product could get another verdict. */
-        const val ENGINE = "m4-1.6"
+        const val ENGINE = "m4-1.7"
 
         /**
          * Fail-safe (§6.5). One known shortfall makes the line a deviation, a safety matter or not: the spec names only

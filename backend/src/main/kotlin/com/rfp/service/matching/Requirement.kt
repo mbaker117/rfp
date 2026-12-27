@@ -51,6 +51,17 @@ data class Requirement(
     /** How a product's text ends when it states the other one. A pattern for SQL, made only from these two words. */
     val otherCurrent: String? get() = when (current) { "ac" -> "d[.]?c[.]?"; "dc" -> "a[.]?c[.]?"; else -> null }
 
+    /**
+     * A pattern for SQL that a longer name of the kind asked for meets: "Male Plain" is male. Only for properties that name a
+     * kind, because brass-plated steel is not brass, and not when the rest adds a second thing ("ball on motor, needle on
+     * case") or makes it another one ("keypad cable"). Made of plain letters, so nothing in it needs escaping.
+     */
+    val narrower: String? get() {
+        if (op != "eq" || value.num != null || !KIND.containsMatchIn(name) || THING.containsMatchIn(name)) return null
+        val asked = value.txt.replace(Regex("""[\s‐‑-]+"""), " ").trim()
+        return if (asked.length >= 3 && asked.all { it in 'a'..'z' || it == ' ' }) "^$asked(?!.*\\m($MIXES)\\M)[ ][a-z ]+$" else null
+    }
+
     /** What was asked for, as a client would read it. */
     val text: String get() = SIGNS[op].orEmpty() + plain(stated).let { if (current != null && BARE.matches(it)) "$it V ${current.uppercase()}" else withUnit(it) }
 
@@ -94,6 +105,10 @@ data class Requirement(
                     current = if (value.num != null && Units.ofProperty(name)?.let(Units::dimension) == "voltage") IndexValue.current("$stated ${printed[asked].orEmpty()}") else null)
             }
         }
+
+        private val KIND = Regex("""(^|_)(type|style)$""")
+        private val THING = Regex("""accessory|product|item""")
+        private const val MIXES = "and|or|on|except|not|without|start|run|kit|cable|holder|bracket|cover|adapter|set|spare"
 
         private val SIGNS = mapOf("gte" to ">=", "gt" to ">", "lte" to "<=", "lt" to "<")
         private val BARE = Regex("""[\d.,/ –-]+""")

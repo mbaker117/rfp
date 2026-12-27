@@ -974,6 +974,33 @@ class MatchingDbTest(
         assertThat(match(*starterLine).product?.name).describedAs("the size is known where the line was read").isNotEqualTo("Manual Motor Starter")
     }
 
+    @Test
+    fun `a kind may be named more exactly than it was asked for, and another kind may not`() {
+        define("type"); define("bearing_type"); define("accessory_type"); define("material")
+        product("rod end, female studded", "poles" to 3)
+        product("rod end, female plain", "poles" to 3, "type" to "Female Plain")
+        assertThat(match("poles" to 3, "type" to "male").status).isEqualTo("partial")
+        val male = product("rod end, male plain", "poles" to 3, "type" to "Male Plain")
+        val result = match("poles" to 3, "type" to "male")
+        assertThat(result.status to result.product?.id).isEqualTo("matched" to male.id)
+        // Asked for the exact one, a vaguer value does not confirm it.
+        assertThat(match("poles" to 3, "type" to "male plain studded").status).isEqualTo("partial")
+
+        // Each pair has a number of poles of its own, so that only its product can answer.
+        var poles = 10
+        fun answer(name: String, asked: String, offered: String): String {
+            product("p", "poles" to ++poles, name to offered)
+            return match("poles" to poles, name to asked).status
+        }
+        assertThat(answer("bearing_type", "double-sealed", "Double Sealed - Contact Seal")).isEqualTo("matched")
+        assertThat(answer("bearing_type", "ball", "Ball on motor, needle on case")).isEqualTo("partial")
+        assertThat(answer("bearing_type", "ball", "Ball and needle")).isEqualTo("partial")
+        assertThat(answer("bearing_type", "split phase", "Split-Phase Start/Capacitor-Run")).isEqualTo("partial")
+        assertThat(answer("bearing_type", "male", "Maleable iron")).isEqualTo("partial")
+        assertThat(answer("accessory_type", "keypad", "Keypad cable")).isEqualTo("partial")
+        assertThat(answer("material", "brass", "Brass plated steel")).isEqualTo("partial")
+    }
+
     /** Class RK1 fuses filed in a class of their own, and more of them among all fuses, which state the delay in other words. */
     private fun fuses(vararg general: Map<String, Any>): Pair<ProductClass, List<Product>> {
         val tag = UUID.randomUUID().toString().take(8)

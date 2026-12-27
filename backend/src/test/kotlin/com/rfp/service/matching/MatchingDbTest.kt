@@ -70,8 +70,8 @@ class MatchingDbTest(
     fun setUp() {
         val tag = UUID.randomUUID().toString().take(8)
         supplier = suppliers.save(Supplier(name = "S-$tag"))
-        mccb = classes.save(ProductClass(name = "MCCB-$tag"))
-        listOf(Triple("poles", "numeric", "eq"), Triple("rated_current_a", "numeric", "gte"), Triple("breaking_capacity_ka", "numeric", "gte"), Triple("depth_mm", "numeric", "lte"),
+        mccb = classes.save(ProductClass(name = "Switchgear-$tag"))
+        listOf(Triple("poles", "numeric", "eq"), Triple("rated_current_a", "numeric", "gte"), Triple("breaking_capacity_ka", "numeric", "gte"), Triple("weight_kg", "numeric", "lte"),
             Triple("insulation_class", "text", "gte"), Triple("mounting", "text", "eq"), Triple("certifications", "text", "superset")).forEach { (n, type, op) ->
             defs.save(AttributeDef(productClass = mccb, name = n, label = n, datatype = type, matchOp = op))
         }
@@ -99,12 +99,12 @@ class MatchingDbTest(
 
     @Test
     fun `at least, at most and exactly are compared as the class defines them`() {
-        product("weak", "poles" to 4, "rated_current_a" to 63, "breaking_capacity_ka" to 16, "depth_mm" to 80)
-        product("deep", "poles" to 4, "rated_current_a" to 63, "breaking_capacity_ka" to 36, "depth_mm" to 200)
-        product("three pole", "poles" to 3, "rated_current_a" to 63, "breaking_capacity_ka" to 36, "depth_mm" to 80)
-        val right = product("right", "poles" to "4", "rated_current_a" to 100.0, "breaking_capacity_ka" to 36, "depth_mm" to 80)
+        product("weak", "poles" to 4, "rated_current_a" to 63, "breaking_capacity_ka" to 16, "weight_kg" to 80)
+        product("deep", "poles" to 4, "rated_current_a" to 63, "breaking_capacity_ka" to 36, "weight_kg" to 200)
+        product("three pole", "poles" to 3, "rated_current_a" to 63, "breaking_capacity_ka" to 36, "weight_kg" to 80)
+        val right = product("right", "poles" to "4", "rated_current_a" to 100.0, "breaking_capacity_ka" to 36, "weight_kg" to 80)
 
-        val result = match("poles" to 4, "rated_current_a" to 63, "breaking_capacity_ka" to 25, "depth_mm" to 100)
+        val result = match("poles" to 4, "rated_current_a" to 63, "breaking_capacity_ka" to 25, "weight_kg" to 100)
 
         assertThat(result.product?.id).isEqualTo(right.id)
         assertThat(result.status to result.score).isEqualTo("matched" to 100)
@@ -115,10 +115,10 @@ class MatchingDbTest(
 
     @Test
     fun `fractions, ranks and conversion leftovers are read as numbers`() {
-        product("a", "depth_mm" to "13 3/8", "insulation_class" to "Class H", "rated_current_a" to 101.60001)
-        val result = match("depth_mm" to 14, "insulation_class" to "F", "rated_current_a" to 101.6)
+        product("a", "weight_kg" to "13 3/8", "insulation_class" to "Class H", "rated_current_a" to 101.60001)
+        val result = match("weight_kg" to 14, "insulation_class" to "F", "rated_current_a" to 101.6)
         assertThat(result.status).isEqualTo("matched")
-        assertThat(json.readTree(result.attributeVerdicts).first { it["attr"].asText() == "depth_mm" }["offered"].asText()).isEqualTo("13 3/8")
+        assertThat(json.readTree(result.attributeVerdicts).first { it["attr"].asText() == "weight_kg" }["offered"].asText()).isEqualTo("13 3/8")
     }
 
     @Test
@@ -152,23 +152,23 @@ class MatchingDbTest(
     @Test
     fun `a verdict says what was asked, what is offered, why, and how sure the source is`() {
         defs.findByProductClassId(mccb.id).forEach { if (it.name == "breaking_capacity_ka") defs.save(it.copy(canonicalUnit = "kA")) }
-        val p = product("p", "poles" to 4, "breaking_capacity_ka" to 36, "depth_mm" to 200, "rated_current_a" to "adjustable")
+        val p = product("p", "poles" to 4, "breaking_capacity_ka" to 36, "weight_kg" to 200, "rated_current_a" to "adjustable")
         val poles = defs.findByProductClassId(mccb.id).single { it.name == "poles" }
         attributes.save(ProductAttribute(productId = p.id, attrDefId = poles.id, valueNum = BigDecimal(4), valueCanonical = BigDecimal(4), provenance = Provenance.HUMAN))
 
         val line = lines.save(TenderLine(tender = tender, rawText = "x", description = "b", productClass = mccb,
-            attributes = """{"poles":4,"breaking_capacity_ka":25.0,"depth_mm":100,"mounting":"din rail","colour":"grey","rated_current_a":63}"""))
+            attributes = """{"poles":4,"breaking_capacity_ka":25.0,"weight_kg":100,"mounting":"din rail","colour":"grey","rated_current_a":63}"""))
         em.flush()
         val verdict = engine.check(line, listOf(p.id)).getValue(p.id)
         val by = verdict.results.associateBy { it.attr }
 
         assertThat(by.getValue("breaking_capacity_ka").let { listOf(it.required, it.offered, it.verdict.name, it.cause) }).containsExactly(">=25 kA", "36 kA", "COMPLIANT", null)
         assertThat(by.getValue("breaking_capacity_ka").safetyCritical).isTrue()
-        assertThat(by.getValue("depth_mm").let { listOf(it.required, it.offered, it.verdict.name, it.cause) }).containsExactly("<=100", "200", "DEVIATION", "above_limit")
+        assertThat(by.getValue("weight_kg").let { listOf(it.required, it.offered, it.verdict.name, it.cause) }).containsExactly("<=100", "200", "DEVIATION", "above_limit")
         assertThat(by.getValue("mounting").let { listOf(it.offered, it.verdict.name, it.cause) }).containsExactly(null, "UNVERIFIABLE", "product_missing_attr")
         assertThat(by.getValue("colour").cause).isEqualTo("no_attribute_def")
         assertThat(by.getValue("rated_current_a").let { it.offered to it.cause }).isEqualTo("adjustable" to "value_not_comparable")
-        assertThat(by.getValue("poles").provenance to by.getValue("depth_mm").provenance).isEqualTo("human" to "llm_parse")
+        assertThat(by.getValue("poles").provenance to by.getValue("weight_kg").provenance).isEqualTo("human" to "llm_parse")
         assertThat(verdict.lineVerdict to verdict.score).isEqualTo(Answer.DEVIATION to 33)
 
         val schema = JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012).getSchema(java.nio.file.Files.readString(java.nio.file.Path.of("../contracts/compliance-verdict.schema.json")))
@@ -887,6 +887,47 @@ class MatchingDbTest(
         assertThat(match("output_rpm" to 20, productClass = reducer, contract = """{"attributes":[{"name":"output_rpm","comparator":"lte"}]}""").product?.name).isEqualTo("slow")
     }
 
+    private fun opOf(name: String, className: String, defined: String = "gte", value: Any = 20, comparator: String? = null) = Requirement.of(mapOf(name to value),
+        comparator?.let { json.readTree("""{"attributes":[{"name":"$name","comparator":"$it"}]}""") },
+        mapOf(name to AttributeDef(productClass = ProductClass(name = className), name = name, label = name, datatype = "numeric", matchOp = defined))).single().op
+
+    @Test
+    fun `a size has to fit in any class, and what may be more or less stays so`() {
+        listOf("outside_length_in" to "V-Belt", "outside_dia_mm" to "Ball Bearing", "pitch_length_mm" to "Timing Belt", "width_in" to "Anything New", "dn_size" to "Gate Valve", "gear_ratio" to "Reducer",
+            "number_of_teeth" to "Sprocket", "cores" to "Power Cable", "cross_section_mm2" to "Power Cable", "capacitance_uf" to "Capacitor", "frequency_hz" to "Pump",
+            "amps_a" to "Class T Fuse", "rated_current_a" to "MCCB", "current_rating" to "Moulded Case Circuit Breaker", "trip_current_a" to "Panel").forEach { (n, c) ->
+            assertThat(opOf(n, c)).describedAs("$n of $c").isEqualTo("fits"); assertThat(opOf(n, c, "lte")).describedAs("$n of $c").isEqualTo("fits") }
+        listOf("speed_rpm" to "Centrifugal Pump", "speed_rpm" to "Induction Machine", "rated_speed_rpm" to "Axial Fan").forEach { (n, c) -> assertThat(opOf(n, c)).describedAs("$n of $c").isEqualTo("near") }
+        listOf("rated_current_a" to "Contactor", "amps_a" to "Fuse Block", "breaking_capacity_ka" to "MCCB", "interrupting_rating_ka" to "Fuse", "max_bore_dia_in" to "Pulley", "current_range_max_a" to "Overload Relay",
+            "torque_in_lb" to "Motor", "dyn_radial_load_cap_n" to "Bearing", "power_hp" to "Motor", "voltage_v" to "Fuse", "flow_m3h" to "Pump", "head_m" to "Pump", "max_ambient_temp_c" to "Motor",
+            "hp_1_phase_115v" to "Starter", "no_of_nc_aux_contacts" to "Contactor", "cfm_at_60_psi" to "Vibrator", "max_parallel_misalignment_in" to "Coupling").forEach { (n, c) -> assertThat(opOf(n, c)).describedAs("$n of $c").isEqualTo("gte") }
+        // The tender's own words come first, and a class that already asks for exactly this is left alone.
+        assertThat(listOf("gte", "lte", "approx").map { opOf("width_in", "Belt", comparator = it) }).containsExactly("gte", "lte", "near")
+        assertThat(opOf("width_in", "Belt", "eq")).isEqualTo("eq")
+    }
+
+    @Test
+    fun `a fuse of another current is not the fuse asked for`() {
+        val fuse = classes.save(ProductClass(name = "${mccb.name} Fuse"))
+        listOf("amps_a", "voltage_v").forEach { defs.save(AttributeDef(productClass = fuse, name = it, label = it, datatype = "numeric", matchOp = "gte")) }
+        fun fuse(name: String, amps: Double) = product(name, null, { it.copy(productClass = fuse) }, "amps_a" to amps, "voltage_v" to 600)
+        fuse("sixty", 60.0)
+        val other = match("amps_a" to 17.5, "voltage_v" to 250, productClass = fuse)
+        assertThat(other.status to other.verdict("amps_a")).isEqualTo("partial" to "DEVIATION")
+        val right = fuse("right", 17.5)
+        assertThat(match("amps_a" to 17.5, "voltage_v" to 250, productClass = fuse).let { it.status to it.product?.id }).isEqualTo("matched" to right.id)
+    }
+
+    @Test
+    fun `among products that all meet it, the one just right comes first, whatever the words or a model say`() {
+        define("power_kw", "numeric", "gte")
+        val big = product("pump motor for pumps", "power_kw" to 90); val near = product("other", "power_kw" to 7.5)
+        assertThat(match("power_kw" to 5.5, description = "motor for pumps, pump motor").product?.id).isEqualTo(near.id)
+        val exact = product("third", "power_kw" to 5.5)
+        model = { """{"lines":[{"line":1,"ranking":[${listOf(big, near, exact).joinToString { """{"id":${it.id},"reason":"r"}""" }}]}]}""" }
+        assertThat(match("power_kw" to 5.5, description = "motor for pumps, pump motor").product?.id).isEqualTo(exact.id)
+    }
+
     @Test
     fun `a wrong speed is a wrong value, and a speed the tender calls a minimum is one`() {
         define("nameplate_rpm", "numeric", "gte"); define("frame")
@@ -921,9 +962,9 @@ class MatchingDbTest(
     fun `the properties a class uses are those its products state, a reviewer's included`() {
         val stated = product("a", "poles" to 4)
         jdbc.update("UPDATE product SET attributes = attributes || '{\"mounting\": null}' WHERE id = ?", stated.id.also { em.flush() })
-        attributes.save(ProductAttribute(productId = stated.id, attrDefId = defs.findByProductClassId(mccb.id).single { it.name == "depth_mm" }.id, valueNum = BigDecimal(80), provenance = Provenance.HUMAN))
+        attributes.save(ProductAttribute(productId = stated.id, attrDefId = defs.findByProductClassId(mccb.id).single { it.name == "weight_kg" }.id, valueNum = BigDecimal(80), provenance = Provenance.HUMAN))
         em.flush()
-        assertThat(classes.propertiesInUse(listOf(mccb.id)).map { it[0] to it[1] }).containsExactlyInAnyOrder(mccb.id to "poles", mccb.id to "depth_mm")
+        assertThat(classes.propertiesInUse(listOf(mccb.id)).map { it[0] to it[1] }).containsExactlyInAnyOrder(mccb.id to "poles", mccb.id to "weight_kg")
     }
 
     @Test
@@ -965,7 +1006,7 @@ class MatchingDbTest(
     @Test
     fun `no other class is searched on weak evidence, or when a person chose the class`() {
         starters()
-        assertThat(match("poles" to 5, "nema_rating" to "M-0", "depth_mm" to 10, "mounting" to "wall").status).describedAs("only the size fits").isEqualTo("not_found")
+        assertThat(match("poles" to 5, "nema_rating" to "M-0", "weight_kg" to 10, "mounting" to "wall").status).describedAs("only the size fits").isEqualTo("not_found")
         assertThat(match("poles" to 5, "phase" to 3, "enclosure" to "No Enclosure").status).describedAs("nothing but words and numbers").isEqualTo("not_found")
         val line = lines.save(TenderLine(tender = tender, rawText = "x", description = "starter", productClass = mccb, attributes = json.writeValueAsString(starterLine.toMap()), reviewedAt = java.time.Instant.now()))
         em.flush(); engine.matchTender(tender, listOf(supplier.id)); em.flush()

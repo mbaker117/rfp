@@ -135,6 +135,23 @@ open class MatchIndex(private val jdbc: JdbcTemplate) {
     }
 
     /**
+     * How far past what was asked each of [ids] is, for requirements that any larger or smaller value meets: 0 is just right,
+     * and every step is about a fifth more. All of them comply, and a 7.5 hp motor is still a better answer to 5 hp than a 100 hp one.
+     */
+    open fun excess(ids: Collection<Long>, requirements: List<Requirement>): Map<Long, Int> {
+        val asked = requirements.filter { it.op in PASSED && (it.value.num ?: 0.0) > 0 }.associateBy { it.name }
+        if (asked.isEmpty() || ids.size < 2) return emptyMap()
+        val far = mutableMapOf<Long, Double>()
+        jdbc.query("SELECT product_id, name, num, num_hi FROM product_index_value WHERE product_id = ANY (?) AND name = ANY (?) AND num > 0", { rs ->
+            val want = asked.getValue(rs.getString(2)).value.num!!
+            // A product adjustable over a range can be set to what was asked.
+            val got = want.coerceIn(rs.getDouble(3), maxOf(rs.getDouble(3), rs.getDouble(4)))
+            far.merge(rs.getLong(1), Math.abs(Math.log(got / want)), Double::plus)
+        }, ids.toTypedArray(), asked.keys.toTypedArray())
+        return far.mapValues { (_, f) -> if (f < 0.002) 0 else Math.ceil(f / 0.2).toInt() }
+    }
+
+    /**
      * Classes whose products state a code the line asks for, when no product of the classes searched states it anywhere: a
      * starter of size M-0 was not found among switches because it is not a switch. The one stating it most comes first.
      */
@@ -222,6 +239,7 @@ open class MatchIndex(private val jdbc: JdbcTemplate) {
         private const val HASH = """md5('7' || p.name || coalesce(p.mpn, '') || coalesce(p.class_id, 0) || p.attributes::text ||
             coalesce((SELECT max(x.updated_at)::text || count(*) FROM product_attribute x WHERE x.product_id = p.id), ''))"""
         private const val BATCH = 500
+        private val PASSED = setOf("gte", "lte", "gt", "lt")
         private const val MAX_TEXT = 4_000
         private const val OTHER_CLASSES = 5
         private val NOT_SEARCHED = setOf("description", "manualLink", "brand", "mpn")

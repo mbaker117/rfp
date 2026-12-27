@@ -12,26 +12,58 @@ object SafetyCritical {
 }
 
 /**
- * The speed a motor runs at, or a speed reducer turns at. More of it is not better: a pump on a 3,520 rpm motor instead of a 1,750 rpm one is driven at
- * twice its speed. Decided here because a model fills in `attribute_def.match_op`, and often reads a speed as "at least" or, for a reducer, "at most".
+ * Quantities that have to fit, whatever `attribute_def.match_op` says. A model fills that in per class, and it often reads a
+ * size as "at least" or "at most": then a 60 A fuse answers a request for 17.5 A, and a 228 in belt one for 56 in. What decides
+ * here is the kind of quantity, taken from the unit and the last word of the property's name, so it holds for any catalog.
+ *
+ * Load, torque, power, flow, pressure, temperature, voltage and the like are left as the class defines them, and so is a
+ * limit (`max_bore_dia_in`, `amp_range_min_a`): for those more, or less, really can be better.
  */
-object RunningSpeed {
-    fun of(def: AttributeDef): Boolean = NAMEPLATE.matches(def.name) || (NOMINAL.matches(def.name) && MOTOR.containsMatchIn(def.productClass.name)) ||
-        (OUTPUT.matches(def.name) && REDUCER.containsMatchIn(def.productClass.name))
+object HasToFit {
+    /** [Requirement.FITS], [Requirement.NEAR], or null for a quantity the class decides about. */
+    fun of(def: AttributeDef): String? {
+        val words = def.name.lowercase().split('_').filter { it.isNotEmpty() }
+        if (def.matchOp !in DIRECTED || words.any { it in LIMITS }) return null
+        val className = def.productClass.name
+        val unit = Units.ofProperty(def.name).takeIf { words.size > 1 }
+        return when {
+            unit?.let(Units::dimension) == "speed" || words == listOf("rpm") -> Requirement.NEAR.takeUnless { speedLimit(words, className) }
+            unit?.let(Units::dimension) == "frequency" -> Requirement.FITS
+            unit?.let(Units::dimension) == "length" || words.last() in LENGTHS -> Requirement.FITS.takeUnless { words.any { it in REACHES } || words.first() == "head" && words.size == 2 }
+            unit in SECTIONS || words.last() in COUNTS || words.last() in CAPACITANCE -> Requirement.FITS
+            // A bigger contactor will do. A bigger fuse no longer protects anything.
+            unit?.let(Units::dimension) == "current" || words.any { it in CURRENTS } -> Requirement.FITS.takeIf { protects(words, className) }
+            else -> null
+        }
+    }
 
-    private val NAMEPLATE = Regex("""(motor_)?nameplate_(speed_)?rpm""")
-    /** On a coupling or a grinding wheel the same names are a limit, so they count only for a motor. */
-    private val NOMINAL = Regex("""((motor|rated|nominal|full_load|output|shaft)_)*(speed_)?rpm""")
-    private val MOTOR = Regex("""motors?$""", RegexOption.IGNORE_CASE)
-    /** Only what comes out of a reducer: its input or rated speed is what it can take. */
-    private val OUTPUT = Regex("""output_(shaft_)?(speed_)?rpm""")
-    private val REDUCER = Regex("""(reducer|gearbox)(e?s)?$""", RegexOption.IGNORE_CASE)
+    /** The speed a bearing, coupling or grinding wheel can take, or what may be put into a reducer. */
+    private fun speedLimit(words: List<String>, className: String) =
+        "at" in words || ACCESSORY.containsMatchIn(className) || "nameplate" !in words && "output" !in words && TAKES_SPEED.containsMatchIn(className)
+
+    private fun protects(words: List<String>, className: String) =
+        words.none { it in FAULTS } && (words.any { it in TRIPS } || PROTECTIVE.containsMatchIn(className) && !HOLDER.containsMatchIn(className))
+
+    private val DIRECTED = setOf("gte", "lte")
+    private val LIMITS = setOf("max", "min", "maximum", "minimum", "limit", "limiting", "allowable", "permissible", "range")
+    private val LENGTHS = setOf("dia", "diameter", "od", "id", "bore", "length", "width", "height", "depth", "thickness", "pitch", "ratio", "size")
+    private val REACHES = setOf("travel", "reach", "distance", "clearance", "tolerance", "lift", "visibility", "altitude", "misalignment")
+    private val SECTIONS = setOf("mm2", "awg")
+    private val COUNTS = setOf("poles", "pole", "phase", "phases", "teeth", "groove", "grooves", "rib", "ribs", "core", "cores", "strands", "rows")
+    private val CAPACITANCE = setOf("mfd", "uf", "nf", "pf", "capacitance")
+    private val CURRENTS = setOf("amps", "amp", "ampere", "amperes", "amperage", "current")
+    private val FAULTS = setOf("ka", "breaking", "interrupting", "short", "withstand", "making", "icu", "ics", "icw", "leakage")
+    private val TRIPS = setOf("trip", "tripping", "fuse")
+    private val PROTECTIVE = Regex("""fuse|breaker|\b(mccb|mcb|acb|rcbo|rccb)|overload|starter heater|thermal unit""", RegexOption.IGNORE_CASE)
+    private val HOLDER = Regex("""(block|holder|base|carrier|contacts?|kit|cover|enclosure|accessory|accessories)$""", RegexOption.IGNORE_CASE)
+    private val ACCESSORY = Regex("""(kit|accessory|accessories)$""", RegexOption.IGNORE_CASE)
+    private val TAKES_SPEED = Regex("""coupling|bearing|wheel|dis[ck]|blade|brake|clutch|joint|belt|chain|pulley|sheave|sprocket|reducer|gearbox|encoder|cutter|drill|\bbit|brush""", RegexOption.IGNORE_CASE)
 }
 
 /** One thing the tender asks for, ready to be compared. */
 data class Requirement(
     val name: String,
-    /** `eq`, `gte`, `lte`, `gt`, `lt`, `range_contains`, `superset`, `brand`, [NEAR] or [UNDEFINED]. */
+    /** `eq`, `gte`, `lte`, `gt`, `lt`, `range_contains`, `superset`, `brand`, [FITS], [NEAR] or [UNDEFINED]. */
     val op: String,
     val value: IndexValue,
     /** As the line states it, for display. */
@@ -72,7 +104,9 @@ data class Requirement(
         const val BRAND = "brand"
         /** A number whose property the class does not define: nobody has said whether more of it is better or worse. */
         const val UNDEFINED = "undefined"
-        /** About the number asked for, see [RunningSpeed]. */
+        /** The size asked for, but for rounding between units, see [HasToFit]. */
+        const val FITS = "fits"
+        /** About the number asked for: a speed, or a size the tender calls approximate. */
         const val NEAR = "near"
 
         /**
@@ -95,9 +129,9 @@ data class Requirement(
                     // The tender's own "min." or "max." outranks the usual sense of the property.
                     comparators[asked] in STATED && value.num != null -> comparators.getValue(asked)
                     def == null && value.num != null -> UNDEFINED
-                    // A class that asks for exactly this speed, as gearmotors do, is left at that.
-                    def != null && def.matchOp != "eq" && RunningSpeed.of(def) -> NEAR
-                    else -> def?.matchOp ?: "eq"
+                    // A class that asks for exactly this value, as gearmotors do for their speed, is left at that.
+                    def != null -> HasToFit.of(def)?.let { if (comparators[asked] == "approx") NEAR else it } ?: def.matchOp
+                    else -> "eq"
                 }
                 // "At least" means nothing for a word, so such a pair is compared for equality.
                 Requirement(name, if (op in NUMERIC && value.num == null) "eq" else op, value, stated, fixed, safety,
@@ -119,6 +153,6 @@ data class Requirement(
         }
 
         private val STATED = setOf("gte", "lte", "gt", "lt")
-        internal val NUMERIC = STATED + "range_contains" + NEAR
+        internal val NUMERIC = STATED + "range_contains" + NEAR + FITS
     }
 }

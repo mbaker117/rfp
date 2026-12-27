@@ -74,6 +74,9 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
             "string_to_array(regexp_replace($v.txt, '\\s*[,;&]\\s*', ';', 'g'), ';') @> string_to_array(?, ';')", r.value.txt.replace(Regex("""\s*[,;&]\s*"""), ";"))
         val num = r.value.num
         // "Bolt-Down; DIN Rail" can be mounted either way.
+        r.narrower?.let { narrower ->
+            return case("$v.txt IS NULL", "$v.match_key = ? OR ? = ANY (regexp_split_to_array($v.match_key, '\\s*;\\s*')) OR regexp_replace($v.txt, '[[:space:]‐‑-]+', ' ', 'g') ~ ?", r.value.key, r.value.key, narrower)
+        }
         if (num == null) return case("$v.txt IS NULL",
             "$v.match_key = ? OR ? = ANY (regexp_split_to_array($v.match_key, '\\s*;\\s*'))", r.value.key, r.value.key)
         // Unit conversion leaves rounding behind: 4 in is 101.6 mm however many decimals either side kept.

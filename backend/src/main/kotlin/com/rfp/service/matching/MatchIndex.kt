@@ -26,7 +26,7 @@ data class IndexValue(val num: Double?, val numHi: Double?, val txt: String, val
                 val (low, high) = m.groupValues[1].toDouble() to m.groupValues[2].toDouble()
                 if (low < high) return IndexValue(low, high, normalize(text))
             }
-            val number = (if (value is Boolean) null else SpecNumbers.parse(ValueNormalizer.latinDigits(text)))?.takeIf { it.isFinite() }
+            val number = (if (value is Boolean) null else SpecNumbers.parse(ValueNormalizer.latinDigits(text)) ?: hundredths(name, ValueNormalizer.latinDigits(text)))?.takeIf { it.isFinite() }
             // 115, "115" and 115.0 are one value however each catalog page was read.
             if (number != null) return IndexValue(horsepower(name, number), null, if (number % 1.0 == 0.0 && number < 1e15) number.toLong().toString() else normalize(text))
             // "Three phase" of output_phase, "24VAC" of coil_voltage_v: the text stays as printed, the number is read from it.
@@ -49,6 +49,16 @@ data class IndexValue(val num: Double?, val numHi: Double?, val txt: String, val
         private fun horsepower(name: String, number: Double): Double =
             if (name.lowercase().split('_').none { it == "hp" || it == "horsepower" }) number
             else HORSEPOWER.firstOrNull { SpecNumbers.isRounded(number, it) } ?: number
+
+        /**
+         * Small fuses are sized in hundredths ("15/100 A"), which is not a fraction in its lowest terms. Whole tens are left
+         * alone, because "30/100 A" can be two currents.
+         */
+        private fun hundredths(name: String, text: String): Double? {
+            if (name.lowercase().split('_').none { it == "amps" || it == "amp" }) return null
+            val (part, whole) = HUNDREDTHS.matchEntire(text.lowercase())?.destructured ?: return null
+            return if (part.toInt() % 10 == 0) null else part.toDouble() / whole.toDouble()
+        }
 
         /** "H Series" of `belt_series` is H, and "3-phase" of `output_phase` is 3. */
         private fun withoutOwnName(name: String, text: String): String {
@@ -80,6 +90,7 @@ data class IndexValue(val num: Double?, val numHi: Double?, val txt: String, val
         fun normalize(text: String): String = ValueNormalizer.latinDigits(text).lowercase().replace(Regex("\\s+"), " ").trim()
 
         private val HORSEPOWER = listOf(1.0 / 3, 2.0 / 3, 1.0 / 6, 1.0 / 7, 1.0 / 9, 1.0 / 12, 1.0 / 15)
+        private val HUNDREDTHS = Regex("""(\d{1,2})\s*[/⁄]\s*(100|200)(?:\s*a(?:mps?)?)?""")
         private val MEASURE = Regex("""(-?\d[\d./⁄ -]*?)\s*([^\d\s./-].*)""")
         private val COUNTED = Regex("""^(\d+)-(\p{L}{3,})$""")
         private val DUAL = Regex("""(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*(\D*)""")
@@ -154,6 +165,18 @@ open class MatchIndex(private val jdbc: JdbcTemplate) {
         }.groupBy { it.second }.values.mapNotNull { it.singleOrNull() }.toMap()
     }
 
+    /**
+     * The yes-or-no properties of [asked] that products of [classId] do not have but state in other words, with those words:
+     * `time_delay` is `fuse_action: time-delay` where exactly one property has that value.
+     */
+    open fun wordsIn(classId: Long, asked: Map<String, Any?>): Map<String, Pair<String, String>> =
+        asked.filterValues { it == true }.keys.mapNotNull { name ->
+            val rows = jdbc.query("""SELECT v.name, v.txt FROM product_index_value v JOIN product p ON p.id = v.product_id
+                WHERE p.class_id = ? AND (v.name = ? OR regexp_replace(v.match_key, '[^a-z0-9]', '', 'g') = ?) GROUP BY 1, 2 ORDER BY count(*) DESC, 1, 2""",
+                { rs, _ -> rs.getString(1) to rs.getString(2) }, classId, name, name.lowercase().filter { it.isLetterOrDigit() })
+            rows.takeIf { found -> found.none { it.first == name } && found.map { it.first }.distinct().size == 1 }?.first()?.takeIf { it.first !in asked }?.let { name to it }
+        }.toMap()
+
     /** A size or series such as M-0 or 324T, which says more about what a thing is than a number or a word does. */
     private fun isCode(value: IndexValue): Boolean =
         value.num == null && value.txt.length in 2..20 && value.txt.none(Char::isWhitespace) && value.txt.any(Char::isLetter) && value.txt.any(Char::isDigit)
@@ -196,7 +219,7 @@ open class MatchIndex(private val jdbc: JdbcTemplate) {
 
     companion object {
         /** Bump the number when the way values are read changes, so that every product is rebuilt. */
-        private const val HASH = """md5('6' || p.name || coalesce(p.mpn, '') || coalesce(p.class_id, 0) || p.attributes::text ||
+        private const val HASH = """md5('7' || p.name || coalesce(p.mpn, '') || coalesce(p.class_id, 0) || p.attributes::text ||
             coalesce((SELECT max(x.updated_at)::text || count(*) FROM product_attribute x WHERE x.product_id = p.id), ''))"""
         private const val BATCH = 500
         private const val MAX_TEXT = 4_000

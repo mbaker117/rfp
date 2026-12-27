@@ -37,6 +37,14 @@ class IndexValueTest {
     }
 
     @Test
+    fun `a small fuse is sized in hundredths of an ampere, and two currents are not a fraction`() {
+        fun amps(text: String, name: String = "amps_a") = IndexValue.of(name, text)!!.num
+        assertThat(listOf("15/100", "15/100 A", "1/200").map { amps(it) }).containsExactly(0.15, 0.15, 0.005)
+        assertThat(listOf("30/100", "60/30", "30/60", "100/200").map { amps(it) }).containsOnlyNulls()
+        assertThat(amps("15/100", "voltage_v")).isNull()
+    }
+
+    @Test
     fun `spelling is ignored only where it cannot carry a meaning`() {
         assertThat(same("starter_type", "Nonreversing", "non-reversing")).isTrue()
         assertThat(same("enclosure", "NEMA 4X", "nema4x")).isTrue()

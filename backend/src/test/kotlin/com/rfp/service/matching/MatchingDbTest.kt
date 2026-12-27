@@ -974,6 +974,47 @@ class MatchingDbTest(
         assertThat(match(*starterLine).product?.name).describedAs("the size is known where the line was read").isNotEqualTo("Manual Motor Starter")
     }
 
+    /** Class RK1 fuses filed in a class of their own, and more of them among all fuses, which state the delay in other words. */
+    private fun fuses(vararg general: Map<String, Any>): Pair<ProductClass, List<Product>> {
+        val tag = UUID.randomUUID().toString().take(8)
+        fun fuseClass(name: String, vararg specs: Pair<String, String>) = classes.save(ProductClass(name = "$name$tag")).also { c ->
+            specs.forEach { (n, type) -> defs.save(AttributeDef(productClass = c, name = n, label = n, datatype = type, matchOp = if (type == "numeric") "gte" else "eq")) }
+        }
+        fun fuse(c: ProductClass, specs: Map<String, Any>) = products.save(Product(supplier = supplier, productClass = c, name = "Fuse", source = "upload", attributes = json.writeValueAsString(specs)))
+        val rk1 = fuseClass("Class RK1 Fuse", "amps_a" to "numeric", "voltage_v" to "numeric", "fuse_class" to "text", "time_delay" to "bool")
+        val all = fuseClass("Fuse", "amps_a" to "numeric", "voltage_v" to "numeric", "fuse_class" to "text", "fuse_action" to "text")
+        fuse(rk1, mapOf("amps_a" to "15/100", "voltage_v" to 600, "fuse_class" to "RK1", "time_delay" to true))
+        fuse(rk1, mapOf("amps_a" to 35, "voltage_v" to 250, "fuse_class" to "RK1", "time_delay" to true))
+        return rk1 to general.map { fuse(all, it) }
+    }
+
+    private val fuseLine = arrayOf<Pair<String, Any>>("amps_a" to 35, "voltage_v" to 600, "fuse_class" to "RK1", "time_delay" to true)
+    private val rightFuse = mapOf("amps_a" to 35, "voltage_v" to 600, "fuse_class" to "RK1", "fuse_action" to "Time-Delay")
+
+    @Test
+    fun `what a special class lacks is found in the general one, in that one's words`() {
+        val (rk1, general) = fuses(rightFuse, rightFuse + ("fuse_action" to "Fast-Acting"), rightFuse + ("fuse_class" to "RK5"))
+        val result = match(*fuseLine, productClass = rk1)
+
+        assertThat(Triple(result.status, result.product?.id, result.reason)).isEqualTo(Triple("matched", general[0].id, null))
+        assertThat(result.verdict("fuse_action")).isEqualTo("COMPLIANT")
+        assertThat(json.readTree(json.writeValueAsString(engine.check(result.line, listOf(general[0].id))[general[0].id]!!.results))).isEqualTo(json.readTree(result.attributeVerdicts))
+    }
+
+    @Test
+    fun `the general class is used only for the same special thing, when it fits better, and not against a person`() {
+        val (rk1, general) = fuses(rightFuse - "fuse_class", rightFuse + ("fuse_class" to "RK5"))
+        assertThat(match(*fuseLine, productClass = rk1).product?.id).describedAs("nothing says it is RK1").isNotIn(general.map { it.id })
+
+        val (other, better) = fuses(rightFuse)
+        val line = lines.save(TenderLine(tender = tender, rawText = "x", description = "fuse", productClass = other, attributes = json.writeValueAsString(fuseLine.toMap()), reviewedAt = java.time.Instant.now()))
+        em.flush(); engine.matchTender(tender, listOf(supplier.id)); em.flush()
+        assertThat(results.findByLineId(line.id)!!.product?.id).describedAs("chosen by a person").isNotEqualTo(better[0].id)
+
+        val own = products.save(Product(supplier = supplier, productClass = other, name = "own", source = "upload", attributes = json.writeValueAsString(fuseLine.toMap())))
+        assertThat(match(*fuseLine, productClass = other).product?.id).isEqualTo(own.id)
+    }
+
     @Test
     fun `50-60 Hz is compared as what it says`() {
         val both = product("both", "mounting" to "50/60", "poles" to 3)

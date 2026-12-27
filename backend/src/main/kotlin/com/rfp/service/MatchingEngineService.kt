@@ -189,6 +189,8 @@ open class MatchingEngineService(
         val rules = taught.rules.forLine(text, CorrectionService.description(line), attributes, classes.classIds.mapNotNull(byId::get))
         val requirements = requirementsOf(line, classes.classIds)
         val outcome = choose(line, scope, requirements, rules).copy(rules = rules, classConfidence = classes.confidence)
+        if (classes.certain && !classes.confirmed && (outcome.reason in NOTHING_FITS || outcome.reason == MatchReason.REQUIREMENTS_SET_ASIDE))
+            broader(line, scope, outcome, attributes, taught)?.let { return it }
         if (classes.certain && !classes.confirmed && outcome.reason in NOTHING_FITS)
             elsewhere(line, scope, requirements, attributes, taught)?.let { return it }
         // Without a class nobody has checked that this is even the right kind of thing, so it is not called matched.
@@ -198,6 +200,28 @@ open class MatchingEngineService(
             (listOfNotNull(outcome.best) + outcome.alternatives).take(MAX_ALTERNATIVES), rules = rules)
         else outcome.copy(status = if (outcome.best == null) NOT_FOUND else PARTIAL, reason = MatchReason.CLASS_UNCERTAIN)
     }
+
+    /**
+     * A special class is often only part of the catalog's things of that kind: some RK1 fuses are in `Class RK1 Fuse` and the
+     * rest in `Fuse`. When the special one has nothing that answers everything, the class its name ends with is searched too.
+     * A product there counts only if it is confirmed to be the special kind (a flange-mount bearing is not found among plain
+     * ones), and only if it answers more than [found] does.
+     */
+    private fun broader(line: TenderLine, scope: Scope, found: Outcome, attributes: Map<String, Any?>, taught: Taught): Outcome? {
+        val read = classRepo.findById(scope.classIds.first()).orElse(null) ?: return null
+        val words = read.name.trim().split(Regex("\\s+"))
+        fun setAside(o: Outcome) = o.best?.answers?.count { it != Answer.COMPLIANT } ?: Int.MAX_VALUE
+        return (1 until words.size).mapNotNull { n ->
+            val general = classRepo.findByNameIgnoreCase(words.drop(n).joinToString(" "))?.takeIf { it.id !in scope.classIds } ?: return@mapNotNull null
+            val rules = taught.rules.forLine(searchText(line), CorrectionService.description(line), attributes, listOf(read, general))
+            val outcome = choose(line, scope.copy(classIds = listOf(general.id)), requirementsOf(line, scope.classIds + general.id, general.id), rules)
+            val best = outcome.best ?: return@mapNotNull null
+            val confirmed = outcome.requirements.zip(best.answers).filter { it.second == Answer.COMPLIANT }.flatMap { (r, _) -> tokens(r.value.txt) + if (r.stated == true) tokens(r.name) else emptySet() }.toSet()
+            outcome.copy(rules = rules, classConfidence = found.classConfidence).takeIf { confirmed.containsAll(tokens(words.take(n).joinToString(" ")) - KIND_WORDS) }
+        }.minByOrNull(::setAside)?.takeIf { setAside(it) < setAside(found) }
+    }
+
+    private fun tokens(text: String): Set<String> = text.lowercase().split(Regex("[^\\p{L}\\d]+")).filter { it.isNotEmpty() }.toSet()
 
     /**
      * A second place to look when nothing in the class the line was read as fits: a class whose products state the very code
@@ -218,7 +242,9 @@ open class MatchingEngineService(
     private fun requirementsOf(line: TenderLine, classIds: Collection<Long>, other: Long? = null): List<Requirement> {
         // The first class is the one that was chosen, so its definitions win where two classes share a name.
         val defs = classIds.reversed().flatMap { attrDefRepo.findByProductClassId(it) }.associateBy { it.name }
-        val attributes: Map<String, Any?> = mapper.readValue(line.attributes)
+        val stated: Map<String, Any?> = mapper.readValue(line.attributes)
+        val inWords = other?.let { index.wordsIn(it, stated) }.orEmpty()
+        val attributes = stated.entries.associate { (name, value) -> inWords[name] ?: (name to value) }
         return Requirement.of(attributes, line.extracted?.let(mapper::readTree), defs, other?.let { index.namesIn(it, attributes) }.orEmpty())
     }
 
@@ -353,6 +379,8 @@ open class MatchingEngineService(
         const val PARTIAL = "partial"
         const val NOT_FOUND = "not_found"
         const val MAX_ALTERNATIVES = 5
+        /** Words of a class name that say nothing about the thing. */
+        val KIND_WORDS = setOf("class", "type", "series", "ul")
         val NOTHING_FITS = setOf(MatchReason.NO_COMPLIANT_PRODUCT, MatchReason.NO_PRODUCT_IN_CLASS)
         /** The model put another product first than the words did: usable, and less sure than agreement. */
         const val DISAGREED = 0.5

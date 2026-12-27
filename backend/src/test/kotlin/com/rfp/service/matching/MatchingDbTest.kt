@@ -1033,6 +1033,8 @@ class MatchingDbTest(
             product("p", "poles" to ++poles, name to offered)
             return match("poles" to poles, name to asked).status
         }
+        assertThat(answer("bearing_type", "double-sealed", "Double Sealed - Contact Seal")).describedAs("nothing shows what the rest means").isEqualTo("partial")
+        product("p", "bearing_type" to "Single Sealed - Contact Seal")
         assertThat(answer("bearing_type", "double-sealed", "Double Sealed - Contact Seal")).isEqualTo("matched")
         assertThat(answer("bearing_type", "ball", "Ball on motor, needle on case")).isEqualTo("partial")
         assertThat(answer("bearing_type", "ball", "Ball and needle")).isEqualTo("partial")
@@ -1040,6 +1042,20 @@ class MatchingDbTest(
         assertThat(answer("bearing_type", "male", "Maleable iron")).isEqualTo("partial")
         assertThat(answer("accessory_type", "keypad", "Keypad cable")).isEqualTo("partial")
         assertThat(answer("material", "brass", "Brass plated steel")).isEqualTo("partial")
+    }
+
+    @Test
+    fun `a longer name that is something else is never a full match, and is not called wrong either`() {
+        define("conductor_type"); define("lamp_type")
+        // Even with another kind beside it that ends the same way.
+        product("p", "conductor_type" to "Silver Clad Aluminium"); product("p", "lamp_type" to "Halogen Ready")
+        product("cable", "poles" to 4, "conductor_type" to "Copper Clad Aluminium"); product("lamp", "poles" to 5, "lamp_type" to "LED Ready"); product("alloy", "poles" to 6, "conductor_type" to "Copper Nickel")
+        listOf(Triple(4, "conductor_type", "copper"), Triple(5, "lamp_type", "LED"), Triple(6, "conductor_type", "copper")).forEach { (poles, name, asked) ->
+            val result = match("poles" to poles, name to asked)
+            assertThat(result.status to result.verdict(name)).describedAs("$asked, $poles").isEqualTo("partial" to "UNVERIFIABLE")
+        }
+        val copper = product("real cable", "poles" to 4, "conductor_type" to "Copper")
+        assertThat(match("poles" to 4, "conductor_type" to "copper").let { it.status to it.product?.id }).isEqualTo("matched" to copper.id)
     }
 
     /** Class RK1 fuses filed in a class of their own, and more of them among all fuses, which state the delay in other words. */

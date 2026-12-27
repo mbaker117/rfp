@@ -874,6 +874,20 @@ class MatchingDbTest(
     }
 
     @Test
+    fun `a speed reducer turns at about the speed asked for, not at any lower one`() {
+        val reducer = classes.save(ProductClass(name = "${mccb.name} Speed Reducer"))
+        defs.save(AttributeDef(productClass = reducer, name = "output_rpm", label = "output_rpm", datatype = "numeric", matchOp = "lte"))
+        fun reducer(name: String, rpm: Int) = product(name, null, { it.copy(productClass = reducer) }, "output_rpm" to rpm)
+        reducer("slow", 15)
+        assertThat(match("output_rpm" to 100, productClass = reducer).product).isNull()
+        val close = reducer("close", 97)
+        val result = match("output_rpm" to 100, productClass = reducer)
+        assertThat(result.status to result.product?.id).isEqualTo("matched" to close.id)
+        // The tender's own "max." still decides.
+        assertThat(match("output_rpm" to 20, productClass = reducer, contract = """{"attributes":[{"name":"output_rpm","comparator":"lte"}]}""").product?.name).isEqualTo("slow")
+    }
+
+    @Test
     fun `a wrong speed is a wrong value, and a speed the tender calls a minimum is one`() {
         define("nameplate_rpm", "numeric", "gte"); define("frame")
         product("fast", "nameplate_rpm" to 3520, "frame" to "56C", "poles" to 3)
@@ -891,6 +905,10 @@ class MatchingDbTest(
             mapOf(name to AttributeDef(productClass = ProductClass(name = className), name = name, label = name, datatype = "numeric", matchOp = defined))).single().op
         listOf("nameplate_rpm", "speed_rpm", "rated_speed_rpm", "rpm", "output_rpm").forEach { assertThat(op(it, "DC Gearmotor")).describedAs(it).isEqualTo("near") }
         assertThat(op("nameplate_rpm", "AC Gearmotor", defined = "eq")).isEqualTo("eq")
+        listOf("Speed Reducer", "Worm Gearbox", "Gear Reducers").forEach { assertThat(op("output_rpm", it, 100, "lte")).describedAs(it).isEqualTo("near") }
+        assertThat(op("output_speed_rpm", "Speed Reducer", 100, "lte")).isEqualTo("near")
+        // What may be put into a reducer is a limit, and an accessory turns nothing.
+        listOf("input_rpm" to "Speed Reducer", "rated_rpm" to "Speed Reducer", "max_output_rpm" to "Speed Reducer", "output_rpm" to "Speed Reducer Accessory").forEach { (n, c) -> assertThat(op(n, c)).describedAs("$n of $c").isEqualTo("gte") }
         assertThat(op("max_speed_rpm", "AC Motor")).isEqualTo("gte")
         assertThat(op("speeds", "AC Motor", 2)).isEqualTo("gte")
         listOf("max_speed_rpm" to "Rigid Shaft Coupling", "speed_rpm" to "Rigid Shaft Coupling", "hp_at_1750_rpm" to "Coupling Element", "rated_rpm" to "Grinding Wheel").forEach { (n, c) -> assertThat(op(n, c)).describedAs(n).isEqualTo("gte") }

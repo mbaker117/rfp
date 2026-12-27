@@ -130,8 +130,11 @@ open class MatchingEngineService(
     private fun reordered(outcome: Outcome, order: RerankResult?): Outcome {
         if (order == null) return outcome
         val place = order.order.withIndex().associate { (i, id) -> id to i }
+        val justRight = (outcome.excess[outcome.peers.first().productId] ?: 0) == 0
         // A preference somebody wrote down outranks the model's, among products that comply equally.
-        val peers = outcome.peers.sortedWith(compareBy<Candidate> { outcome.preferred.indexOf(it.productId).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE }.thenBy { place[it.productId] ?: Int.MAX_VALUE })
+        val peers = outcome.peers.sortedWith(compareBy<Candidate> { outcome.preferred.indexOf(it.productId).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE }
+            // Nor does its opinion put a larger product before one that is just right, unless the line names the larger one.
+            .thenBy { justRight && (outcome.excess[it.productId] ?: 0) > 0 }.thenBy { place[it.productId] ?: Int.MAX_VALUE })
         val best = peers.first()
         val ids = peers.map { it.productId }.toSet()
         return outcome.copy(
@@ -168,6 +171,8 @@ open class MatchingEngineService(
         val rerankFailed: Boolean = false,
         val rules: LineRules? = null,
         val preferred: List<Long> = emptyList(),
+        /** How much more than was asked each peer is. */
+        val excess: Map<Long, Int> = emptyMap(),
         val classConfidence: Double? = null,
         val margin: Double? = null,
         val rerank: Double? = null,
@@ -268,7 +273,8 @@ open class MatchingEngineService(
                 var margin = 0.0
                 val rung = RelaxationLadder.climb(pool, requirements)
                 val preferred = rules.preferred(rung.map { it.productId })
-                val chosen = retriever.order(scope.tenantId, searchText(line), rung, preferred).also { margin = it.margin }.order
+                val excess = index.excess(rung.map { it.productId }, requirements)
+                val chosen = retriever.order(scope.tenantId, searchText(line), rung, preferred, excess = excess).also { margin = it.margin }.order
                 val best = chosen.firstOrNull() ?: return Outcome(null, NOT_FOUND, MatchReason.NO_COMPLIANT_PRODUCT, nearest(pool, requirements), requirements + informational)
                 val others = (chosen.drop(1) + nearest(pool, requirements).filter { c -> chosen.none { it.productId == c.productId } }).take(MAX_ALTERNATIVES)
                 val reason = when {
@@ -276,7 +282,7 @@ open class MatchingEngineService(
                     requirements.isEmpty() -> MatchReason.NOTHING_TO_CHECK
                     else -> null
                 }
-                Outcome(best, if (reason == null) MATCHED else PARTIAL, reason, others, requirements + informational, peers = chosen, preferred = preferred, margin = margin)
+                Outcome(best, if (reason == null) MATCHED else PARTIAL, reason, others, requirements + informational, peers = chosen, preferred = preferred, margin = margin, excess = excess)
             }
         }
     }

@@ -51,7 +51,7 @@ class MatchingHarnessTest(
         val have = specs(p)[name] ?: return@all false
         when {
             name in setOf("rating", "breaking_capacity") -> (have as Number).toDouble() >= (want as Number).toDouble()
-            name == "depth" -> (have as Number).toDouble() <= (want as Number).toDouble()
+            name == "noise" -> (have as Number).toDouble() <= (want as Number).toDouble()
             have is Number && want is Number -> have.toDouble() == want.toDouble()
             else -> have.toString().equals(want.toString(), ignoreCase = true)
         }
@@ -69,7 +69,7 @@ class MatchingHarnessTest(
         val tender = tenders.save(Tender(userId = user.id, filename = "h", fileType = "pdf"))
         val kinds = listOf("circuit breaker", "contactor", "gate valve", "centrifugal pump").map { name ->
             classes.save(ProductClass(name = "$name $tag")).also { c ->
-                listOf("rating" to "gte", "breaking_capacity" to "gte", "depth" to "lte", "poles" to "eq").forEach { (n, op) -> defs.save(AttributeDef(productClass = c, name = n, label = n, datatype = "numeric", matchOp = op)) }
+                listOf("rating" to "gte", "breaking_capacity" to "gte", "noise" to "lte", "poles" to "eq").forEach { (n, op) -> defs.save(AttributeDef(productClass = c, name = n, label = n, datatype = "numeric", matchOp = op)) }
                 defs.save(AttributeDef(productClass = c, name = "finish", label = "finish", datatype = "text", matchOp = "eq"))
             }
         }
@@ -78,13 +78,13 @@ class MatchingHarnessTest(
             val feature = features[random.nextInt(features.size)]
             val brand = listOf("Orion", "Vega", "Lyra")[random.nextInt(3)]
             val all = mapOf("brand" to brand, "rating" to listOf(16, 25, 40, 63, 100, 160)[random.nextInt(6)], "breaking_capacity" to listOf(16, 25, 36, 50)[random.nextInt(4)],
-                "depth" to listOf(70, 90, 110, 150)[random.nextInt(4)], "poles" to listOf(1, 3, 4)[random.nextInt(3)], "finish" to listOf("grey", "white")[random.nextInt(2)])
+                "noise" to listOf(70, 90, 110, 150)[random.nextInt(4)], "poles" to listOf(1, 3, 4)[random.nextInt(3)], "finish" to listOf("grey", "white")[random.nextInt(2)])
             // One in five leaves something out, as catalogs do.
-            val stated = if (random.nextInt(5) == 0) all - listOf("breaking_capacity", "depth", "finish")[random.nextInt(3)] else all
+            val stated = if (random.nextInt(5) == 0) all - listOf("breaking_capacity", "noise", "finish")[random.nextInt(3)] else all
             products.save(Product(supplier = supplier, productClass = kind, name = "$brand ${kind.name.substringBeforeLast(' ')} $feature", source = "upload",
                 mpn = "${brand.take(2).uppercase()}${random.nextInt(10, 99)}${('A'..'Z').random(random)}${('A'..'Z').random(random)}${1000 + i * 7}", attributes = json.writeValueAsString(stated)))
         }
-        val loosened = mapOf("rating" to { v: Any -> (v as Int) - random.nextInt(0, 10) }, "breaking_capacity" to { v: Any -> (v as Int) - random.nextInt(0, 6) }, "depth" to { v: Any -> (v as Int) + random.nextInt(0, 15) })
+        val loosened = mapOf("rating" to { v: Any -> (v as Int) - random.nextInt(0, 10) }, "breaking_capacity" to { v: Any -> (v as Int) - random.nextInt(0, 6) }, "noise" to { v: Any -> (v as Int) + random.nextInt(0, 15) })
 
         val cases = (0 until 100).map { n ->
             val kind = when { n < 60 -> Kind.SPEC; n < 75 -> Kind.PART_NUMBER; n < 85 -> Kind.FOREIGN_MAKE; n < 95 -> Kind.IMPOSSIBLE; else -> Kind.NO_CLASS }

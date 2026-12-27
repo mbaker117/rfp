@@ -30,8 +30,8 @@ open class ProductRetriever(
         jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')", Boolean::class.java) ?: false
     }
 
-    /** [candidates] best first, at most [limit], one per product family. [first]: products a rule puts ahead, in order. */
-    open fun order(tenantId: UUID, text: String, candidates: List<Candidate>, first: List<Long> = emptyList(), limit: Int = TOP): Ranking {
+    /** [candidates] best first, at most [limit], one per product family. [first]: products a rule puts ahead, in order. [excess]: how much more than asked each is; less comes first. */
+    open fun order(tenantId: UUID, text: String, candidates: List<Candidate>, first: List<Long> = emptyList(), limit: Int = TOP, excess: Map<Long, Int> = emptyMap()): Ranking {
         if (candidates.size < 2) return Ranking(candidates, 1.0)
         val byId = candidates.associateBy { it.productId }
         val words = lexical(text, tenantId, "p.id = ANY (?)", listOf(byId.keys.toTypedArray()), byId.size)
@@ -39,11 +39,13 @@ open class ProductRetriever(
         // Meaning is compared for the best lexical hits first, then for whatever else there is room for.
         val dense = dense(tenantId, text, (lexical + (byId.keys - lexical.toSet()).sorted()).take(DENSE_POOL))
         val scores = fuse(listOf(lexical, dense))
-        val ordered = byId.keys.sortedWith(compareBy<Long> { first.indexOf(it).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE }.thenByDescending { scores[it] ?: 0.0 }.thenBy { it })
+        val strength = words.toMap()
+        val ordered = byId.keys.sortedWith(compareBy<Long> { first.indexOf(it).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE }
+            // A model the line names comes before one of a closer size.
+            .thenByDescending { (strength[it] ?: 0.0) >= NAMED }.thenBy { excess[it] ?: 0 }.thenByDescending { scores[it] ?: 0.0 }.thenBy { it })
         val families = families(ordered)
         val kept = ordered.distinctBy { families[it] ?: it }.take(limit)
         // Taken from the words themselves: fused scores only say who came first, never by how much.
-        val strength = words.toMap()
         val (leader, second) = (strength[kept[0]] ?: 0.0) to (kept.getOrNull(1)?.let { strength[it] ?: 0.0 } ?: 0.0)
         val margin = if (kept.size < 2) 1.0 else if (leader <= 0.0) 0.0 else (1 - second / leader).coerceIn(0.0, 1.0)
         return Ranking(kept.map(byId::getValue), margin)
@@ -65,7 +67,7 @@ open class ProductRetriever(
         val signs = codes.map { "similarity(coalesce(lower(p.mpn), ''), ?)" } + models.map { "(CASE WHEN to_tsvector('simple', p.name) @@ plainto_tsquery('simple', ?) THEN 1 ELSE 0 END)" }
         val code = if (signs.isEmpty()) "0" else "greatest(${signs.joinToString()})"
         val codeArgs = codes + models
-        val sql = """SELECT id, (CASE WHEN code >= $CODE_MATCH THEN 10 + code ELSE 0 END) + words AS strength FROM (
+        val sql = """SELECT id, (CASE WHEN code >= $CODE_MATCH THEN $NAMED + code ELSE 0 END) + words AS strength FROM (
               SELECT p.id, ts_rank_cd(i.tsv, q, 1) AS words, $code AS code
               FROM product p JOIN product_index i ON i.product_id = p.id, to_tsquery('simple', ?) q
               WHERE p.tenant_id = ? AND $where AND (i.tsv @@ q${if (signs.isEmpty()) "" else " OR $code >= $CODE_MATCH"})
@@ -114,6 +116,7 @@ open class ProductRetriever(
         private const val MAX_TOKENS = 60
         private const val MIN_CODE = 5
         private const val CODE_MATCH = 0.6
+        private const val NAMED = 10
         private val TOKEN = Regex("""[\p{L}\p{N}][\p{L}\p{N}./-]*""")
 
         /** Reciprocal rank fusion, k = 60 (§6.3). */

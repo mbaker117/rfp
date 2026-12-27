@@ -74,9 +74,7 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
             "string_to_array(regexp_replace($v.txt, '\\s*[,;&]\\s*', ';', 'g'), ';') @> string_to_array(?, ';')", r.value.txt.replace(Regex("""\s*[,;&]\s*"""), ";"))
         val num = r.value.num
         // "Bolt-Down; DIN Rail" can be mounted either way.
-        r.narrower?.let { narrower ->
-            return case("$v.txt IS NULL", "$v.match_key = ? OR ? = ANY (regexp_split_to_array($v.match_key, '\\s*;\\s*')) OR regexp_replace($v.txt, '[[:space:]‐‑-]+', ' ', 'g') ~ ?", r.value.key, r.value.key, narrower)
-        }
+        r.kind?.let { return kind(v, r.value.key, it, args) }
         if (num == null) return case("$v.txt IS NULL",
             "$v.match_key = ? OR ? = ANY (regexp_split_to_array($v.match_key, '\\s*;\\s*'))", r.value.key, r.value.key)
         // Unit conversion leaves rounding behind: 4 in is 101.6 mm however many decimals either side kept.
@@ -97,6 +95,25 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
             // "00" has no number, and is still known not to be 0.
             else -> number("$unknown AND ($v.txt ~ '^00+$') IS NOT TRUE", "$v.num <= ? AND coalesce($v.num_hi, $v.num) >= ?$current", num + slack, (r.value.numHi ?: num) - slack)
         }
+    }
+
+    /**
+     * A product that names its kind more fully than the line does, "Male Plain" for male. It is confirmed only when the class
+     * shows that the rest is a property of its own, by combining it with another kind ("Female Plain"). Otherwise nobody can
+     * tell: "Copper Clad Aluminium" is not copper, and saying it is wrong would hide a right "Double Sealed Contact Seal".
+     */
+    private fun kind(v: String, key: String, asked: String, args: MutableList<Any>): String {
+        fun plain(text: String) = "regexp_replace($text, '[[:space:]‐‑-]+', ' ', 'g')"
+        val rest = "substr(${plain("$v.txt")}, ${asked.length + 1})"
+        args.addAll(listOf(key, key, "^$asked [a-z ]+$", CHANGES_KIND, "^$asked "))
+        return """CASE WHEN $v.txt IS NULL THEN 'U'
+            WHEN $v.match_key = ? OR ? = ANY (regexp_split_to_array($v.match_key, '\s*;\s*')) THEN 'C'
+            WHEN ${plain("$v.txt")} !~ ? THEN 'D'
+            WHEN $rest !~ ? AND EXISTS (
+                SELECT 1 FROM product_index_value w JOIN product q ON q.id = w.product_id CROSS JOIN LATERAL (SELECT ${plain("w.txt")} AS txt) o
+                WHERE q.class_id = p.class_id AND w.name = $v.name AND length(o.txt) > length($rest) AND right(o.txt, length($rest)) = $rest AND o.txt !~ ?
+                AND cardinality(string_to_array(left(o.txt, length(o.txt) - length($rest)), ' ')) = ${asked.count { it == ' ' } + 1}) THEN 'C'
+            ELSE 'U' END"""
     }
 
     /**
@@ -131,6 +148,8 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
          * The common ratios of a speed reducer lie at least 15% apart.
          */
         private const val NEARBY = 0.05
+        /** Words that make a longer name another thing, a second one, or only something like the first. */
+        private const val CHANGES_KIND = "\\m(and|or|on|except|not|without|start|run|kit|cable|holder|bracket|cover|adapter|set|spare|ready|compatible|clad|plated|coated|lined|look|style|effect|like|imitation|free|less|replacement|retrofit|equivalent)\\M"
         private val ANSWERS = mapOf("C" to Answer.COMPLIANT, "D" to Answer.DEVIATION, "U" to Answer.UNVERIFIABLE)
     }
 }

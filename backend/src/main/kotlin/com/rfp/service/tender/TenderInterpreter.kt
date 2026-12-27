@@ -193,8 +193,8 @@ class TenderInterpreter(
 
     private fun inherit(line: TenderLineDraft, parent: TenderLineDraft): TenderLineDraft {
         val own = line.attributes.map { it.name }.toSet()
-        val attributes = line.attributes + parent.attributes.filter { it.name !in own }.map { it.copy(inheritedFrom = parent.lineNo) }
         val className = line.className ?: parent.className
+        val (attributes, misnamed) = validator.named(line.attributes + parent.attributes.filter { it.name !in own }.map { it.copy(inheritedFrom = parent.lineNo) }, className)
         val (canonical, reasons) = validator.canonical(attributes, className)
         return line.copy(
             description = "${parent.description}; ${line.description}",
@@ -204,7 +204,7 @@ class TenderInterpreter(
             brands = line.brands.ifEmpty { parent.brands },
             canonical = canonical,
             // The parent's doubts are now this line's too, except those about the parent's own quantity.
-            reasons = line.reasons + reasons + parent.reasons.intersect(INHERITED_DOUBTS),
+            reasons = line.reasons + misnamed + reasons + parent.reasons.intersect(INHERITED_DOUBTS),
         )
     }
 

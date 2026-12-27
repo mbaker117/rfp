@@ -100,7 +100,14 @@ private fun source(span: String?, human: Boolean): Map<String, String> =
     listOfNotNull(span?.let { "source_span" to it }, if (human) "provenance" to "human" else null).toMap()
 
 /** A product class as the interpreter is shown it. */
-data class KnownClass(val name: String, val attributes: List<KnownAttribute>)
+data class KnownClass(
+    val name: String,
+    val attributes: List<KnownAttribute>,
+    /** Names once used for one of [attributes], translated later. */
+    val otherNames: Set<String> = emptySet(),
+    /** Properties whose value, in the class's products, is the given phrase (letters and digits only), with its spelling, the usual one first. */
+    val stating: (String) -> List<Pair<String, String>> = { emptyList() },
+)
 
 data class KnownAttribute(
     val name: String,

@@ -263,6 +263,9 @@ class AttributeSchemaService(
             }
         }.toMap()
 
+    /** Names the class's specs were once extracted under, which [canonicalize] translates. */
+    fun otherNames(classId: Long): Set<String> = aliasRepo?.findByClassId(classId).orEmpty().map { it.alias }.toSet()
+
     /** Translates alias keys and value spellings to the class's canonical form (new products and tender lines). */
     fun canonicalize(classId: Long, attributes: Map<String, Any>): Map<String, Any> {
         val split = AccessorySpecs.normalize(attributes)

@@ -64,7 +64,11 @@ open class TenderExtractionService(
     fun runExtraction(tender: Tender, structure: TenderStructure): TenderExtraction {
         val classes = productClassRepo.findAll()
         val inUse = if (classes.isEmpty()) emptyMap() else productClassRepo.propertiesInUse(classes.map { it.id }).groupBy({ (it[0] as Number).toLong() }, { it[1] as String })
-        val known = classes.map { pc -> KnownClass(pc.name, offered(attrDefRepo.findByProductClassId(pc.id), inUse[pc.id].orEmpty().toSet()).map(KnownAttribute::of)) }
+        val known = classes.map { pc ->
+            KnownClass(pc.name, offered(attrDefRepo.findByProductClassId(pc.id), inUse[pc.id].orEmpty().toSet()).map(KnownAttribute::of), schemaService?.otherNames(pc.id).orEmpty()) { phrase ->
+                productClassRepo.propertiesStating(pc.id, phrase).map { it[0] as String to it[1] as String }
+            }
+        }
         val extraction = TenderInterpreter(known, windowRows, windowChars, confidenceFloor)
             .interpret(structure, windowReader)
         log.info(

@@ -123,6 +123,7 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
         /**
          * A tender often gives the speed of the field (1,800), and the motor's plate the speed under load (1,725). In a real
          * catalog that is up to a twentieth; at one mains frequency the next standard speed is several times further away.
+         * The common ratios of a speed reducer lie at least 15% apart.
          */
         private const val NEARBY = 0.05
         private val ANSWERS = mapOf("C" to Answer.COMPLIANT, "D" to Answer.DEVIATION, "U" to Answer.UNVERIFIABLE)

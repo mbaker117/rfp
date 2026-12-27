@@ -12,16 +12,20 @@ object SafetyCritical {
 }
 
 /**
- * The speed a motor runs at. More of it is not better: a pump on a 3,520 rpm motor instead of a 1,750 rpm one is driven at
- * twice its speed. Decided here because a model fills in `attribute_def.match_op`, and often reads a speed as "at least".
+ * The speed a motor runs at, or a speed reducer turns at. More of it is not better: a pump on a 3,520 rpm motor instead of a 1,750 rpm one is driven at
+ * twice its speed. Decided here because a model fills in `attribute_def.match_op`, and often reads a speed as "at least" or, for a reducer, "at most".
  */
 object RunningSpeed {
-    fun of(def: AttributeDef): Boolean = NAMEPLATE.matches(def.name) || (NOMINAL.matches(def.name) && MOTOR.containsMatchIn(def.productClass.name))
+    fun of(def: AttributeDef): Boolean = NAMEPLATE.matches(def.name) || (NOMINAL.matches(def.name) && MOTOR.containsMatchIn(def.productClass.name)) ||
+        (OUTPUT.matches(def.name) && REDUCER.containsMatchIn(def.productClass.name))
 
     private val NAMEPLATE = Regex("""(motor_)?nameplate_(speed_)?rpm""")
     /** On a coupling or a grinding wheel the same names are a limit, so they count only for a motor. */
     private val NOMINAL = Regex("""((motor|rated|nominal|full_load|output|shaft)_)*(speed_)?rpm""")
     private val MOTOR = Regex("""motors?$""", RegexOption.IGNORE_CASE)
+    /** Only what comes out of a reducer: its input or rated speed is what it can take. */
+    private val OUTPUT = Regex("""output_(shaft_)?(speed_)?rpm""")
+    private val REDUCER = Regex("""(reducer|gearbox)(e?s)?$""", RegexOption.IGNORE_CASE)
 }
 
 /** One thing the tender asks for, ready to be compared. */

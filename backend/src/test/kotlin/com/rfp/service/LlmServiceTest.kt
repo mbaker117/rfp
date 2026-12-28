@@ -71,7 +71,7 @@ class LlmServiceTest {
         assertThat(result[0].price).isEqualByComparingTo("1234.50")
         assertThat(result[0].currency).isEqualTo("USD")
         assertThat(result[1].price).isNull()
-        assertThat(result[1].currency).isEqualTo("JOD")
+        assertThat(result[1].currency).isNull()
         assertThat(result[2].price).isNull()
     }
 
@@ -111,6 +111,15 @@ class LlmServiceTest {
     }
 
     @Test
+    fun `missing order codes are asked for by name and nothing else is`() {
+        val client = RecordingClient("""{"products":[]}""")
+
+        LlmService(client).parseCatalogChunk("page text", emptyList(), only = listOf("1SDA067072R1", "1SDA067073R1"))
+
+        assertThat(client.systemPrompt).contains("1SDA067072R1, 1SDA067073R1").contains("do not extract any other product").doesNotContain("ALREADY EXTRACTED")
+    }
+
+    @Test
     fun `catalog parsing accepts products with omitted optional fields`() {
         val client = RecordingClient("""{"products":[{"className":"AC Motor","name":"Dayton 1K065"}]}""")
 
@@ -120,7 +129,7 @@ class LlmServiceTest {
         val p = res.products[0]
         assertThat(p.mpn).isNull()
         assertThat(p.price).isNull()
-        assertThat(p.currency).isEqualTo("JOD")
+        assertThat(p.currency).isNull()      // the import decides, from what the document prints
         assertThat(p.attributes).isEmpty()
     }
 

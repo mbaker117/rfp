@@ -6,6 +6,7 @@ import com.rfp.domain.ProductAttribute
 import com.rfp.repository.AttributeDefRepository
 import com.rfp.repository.CatalogDiffRepository
 import com.rfp.repository.ProductAttributeRepository
+import com.rfp.repository.ProductRepository
 import org.slf4j.LoggerFactory
 import org.springframework.data.domain.Page
 import org.springframework.data.domain.PageRequest
@@ -36,6 +37,7 @@ open class CatalogReviewService(
     private val attributeRepo: ProductAttributeRepository,
     private val attrDefRepo: AttributeDefRepository,
     private val refresh: CatalogRefreshService? = null,
+    private val productRepo: ProductRepository? = null,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -159,11 +161,12 @@ open class CatalogReviewService(
     /**
      * Writes [value] for one attribute at `provenance = human`.
      *
-     * When no such row exists the decision is still recorded on the diff: losing the audit trail would be worse
+     * A figure an import left out because it was read two ways has no row yet, and gets one here. When the product's
+     * class does not know the property either, the decision is still recorded on the diff: losing the audit trail would be worse
      * than missing the write, and `catalog_diff` is the record of who decided what.
      */
     private fun applyAsHuman(productId: Long, field: String, value: String, reviewer: UUID) {
-        val target = attributeFor(productId, field)
+        val target = attributeFor(productId, field) ?: unstated(productId, field, value)
         if (target == null) {
             log.warn(
                 "Review of product {} field '{}' has no attribute row to write to; the decision is recorded on " +
@@ -184,6 +187,12 @@ open class CatalogReviewService(
                 updatedAt = Instant.now(),
             )
         )
+    }
+
+    private fun unstated(productId: Long, field: String, value: String): ProductAttribute? {
+        val productClass = productRepo?.findById(productId)?.orElse(null)?.productClass ?: return null
+        val def = attrDefRepo.findByProductClassId(productClass.id).firstOrNull { it.name == field } ?: return null
+        return AttributeValues.row(productId, def, AttributeValues.typed(value, def.canonicalUnit, def.datatype == "bool"), Provenance.HUMAN, 1.0f)
     }
 
     /** [target] holding [value], which is typed by a reviewer or printed by [ProductAttribute.display]. */

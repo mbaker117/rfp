@@ -2,6 +2,7 @@ package com.rfp.service.catalog
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.rfp.domain.Product
+import com.rfp.dto.ParsedProduct
 import com.rfp.repository.ProductRepository
 import com.rfp.service.SpecNumbers
 import java.math.BigDecimal
@@ -14,7 +15,7 @@ internal data class Stated(val itemNo: String?, val mpn: String?, val name: Stri
      * The supplier gave it an order number of its own, and an order number is given once. A type designation is not: makers
      * print one beside several ratings, and a model often copies it into the item number as well.
      */
-    private val ordered: Boolean get() = clean(itemNo) != null && clean(itemNo) != clean(mpn)
+    val ordered: Boolean get() = clean(itemNo) != null && clean(itemNo) != clean(mpn)
 
     /** Two entries of one catalog with the same key are the same product, unless they [differ][differsFrom]. */
     val key: String get() = clean(itemNo)?.let { "item:$it" } ?: clean(mpn)?.let { "mpn:$it" } ?: "name:${clean(name)}"
@@ -25,20 +26,25 @@ internal data class Stated(val itemNo: String?, val mpn: String?, val name: Stri
     fun distance(other: Stated): Int = FIGURE * figures(other) + if (price != null && other.price != null && currency == other.currency && price.compareTo(other.price) != 0) 1 else 0
 
     /** The number of properties that both state in figures, and not the same ones. */
-    fun figures(other: Stated): Int = specs.count { (name, value) ->
+    fun figures(other: Stated): Int = disputes(other).size
+
+    /** Those properties. */
+    fun disputes(other: Stated): Set<String> = specs.filter { (name, value) ->
         val mine = readings(value)
         val theirs = readings(other.specs[name])
         mine.isNotEmpty() && theirs.isNotEmpty() && mine.none { a -> theirs.any { b -> a.size == b.size && a.zip(b).all { (x, y) -> abs(x - y) <= 1e-6 * max(abs(x), abs(y)) } } }
-    }
+    }.keys
 
-    private companion object {
-        const val FIGURE = 10
-        val FIGURES = Regex("""[\d.,/\s×x–-]*\d[\d.,/\s×x–-]*""")
-        val NUMBER = Regex("""\d+(?:[.,]\d+)*""")
-        fun clean(v: String?) = v?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    companion object {
+        fun of(p: ParsedProduct, specs: Map<String, Any?> = p.attributes) = Stated(p.attributes["item_no"]?.toString(), p.mpn, p.name, specs, p.price, p.currency)
+
+        private const val FIGURE = 10
+        private val FIGURES = Regex("""[\d.,/\s×x–-]*\d[\d.,/\s×x–-]*""")
+        private val NUMBER = Regex("""\d+(?:[.,]\d+)*""")
+        private fun clean(v: String?) = v?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 
         /** The numbers of a value that is nothing but numbers ("4.2/5.3"), read both ways where a comma may be a decimal sign. */
-        fun readings(value: Any?): List<List<Double>> {
+        private fun readings(value: Any?): List<List<Double>> {
             if (value == null || value is Boolean) return emptyList()
             val text = value.toString().trim()
             if (SpecNumbers.isZerosCode(text)) return emptyList()

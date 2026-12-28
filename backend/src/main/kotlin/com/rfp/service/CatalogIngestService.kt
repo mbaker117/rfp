@@ -8,13 +8,20 @@ import com.rfp.dto.*
 import com.rfp.repository.*
 import com.rfp.service.catalog.CatalogAnchorService
 import com.rfp.service.catalog.CatalogRefreshService
+import com.rfp.service.catalog.ChunkReader
 import com.rfp.service.catalog.ClassMatcher
+import com.rfp.service.catalog.Disputed
+import com.rfp.service.catalog.DocumentCurrency
 import com.rfp.service.catalog.DocumentStore
+import com.rfp.service.catalog.DocumentTriage
 import com.rfp.service.catalog.EditionProduct
 import com.rfp.service.catalog.DecimalComma
 import com.rfp.service.catalog.Make
 import com.rfp.service.catalog.ProductFinder
+import com.rfp.service.catalog.ReadCodes
+import com.rfp.service.catalog.SharedPrices
 import com.rfp.service.catalog.Stated
+import com.rfp.service.catalog.Unread
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.scheduling.annotation.Async
@@ -52,6 +59,7 @@ open class CatalogIngestService(
     /** Ask for a large catalog in one batch: half the price, and the import takes up to a day. */
     @Value("\${rfp.catalog.batch:false}") private val batch: Boolean = false,
     @Value("\${rfp.llm.catalog-budget-usd:0}") private val budgetUsd: BigDecimal = BigDecimal.ZERO,
+    private val diffRepo: CatalogDiffRepository? = null,
 ) {
     private val logger = org.slf4j.LoggerFactory.getLogger(javaClass)
     private val finder = ProductFinder(productRepo) { id -> productPriceRepo.findById(id).orElse(null)?.let { p -> p.price?.let { it to p.currency } } }
@@ -116,24 +124,24 @@ open class CatalogIngestService(
      * chunks are read directly: their kinds of product go into the batch's instructions, so that a hundred answers
      * written side by side do not each invent their own names, and a wrong key or model shows at once.
      */
-    private fun batched(ingest: CatalogIngest, chunks: List<String>, log: (String) -> Unit): String? {
+    private fun batched(ingest: CatalogIngest, chunks: List<CatalogChunker.Chunk>, log: (String) -> Unit): String? {
         val cache = chunkCacheRepo ?: return null
         if (!batch || ingest.batchId != null || ingest.documentId == null || documentStore == null || !llmService.canBatchCatalogs()) return null
-        val unread = chunks.distinct().filter { cache.findByCacheKey(chunkKey(it)) == null }
+        val unread = chunks.distinctBy { it.text }.filter { cache.findByCacheKey(chunkKey(it.text)) == null }
         val workers = parallelism.coerceAtLeast(1)
         if (unread.size < workers + MIN_BATCH) return null
         if (budgetUsd.signum() > 0) { log("Not asked as a batch: a batch cannot be stopped at the import's budget"); return null }
         val pool = Executors.newFixedThreadPool(workers)
         try {
             val known = knownClassSchemas()
-            pool.invokeAll(unread.take(workers).map { text -> Callable { llmService.withIngest(ingest.id) { extractCached(text, known) } } }).forEach { future ->
+            pool.invokeAll(unread.take(workers).map { chunk -> Callable { llmService.withIngest(ingest.id) { extractCached(chunk, known, ReadCodes()) } } }).forEach { future ->
                 val products = try { future.get().products } catch (e: ExecutionException) { if (isFatal(e.cause ?: e)) throw e.cause ?: e else return@forEach }
                 products.map { it.className }.distinct().forEach { name -> resolveOrCreateClass(ingest.supplier.id, name, products.filter { it.className == name }) }
             }
         } finally {
             pool.shutdownNow()
         }
-        val rest = unread.drop(workers)
+        val rest = unread.drop(workers).map { it.text }
         return try {
             llmService.submitCatalogBatch(rest.associateBy(::chunkKey), knownClassSchemas()).also { log("${rest.size} chunk(s) were sent as one batch at half the price. The answers usually come within an hour, at most within a day") }
         } catch (e: Exception) {
@@ -177,10 +185,15 @@ open class CatalogIngestService(
         val commas = DecimalComma.usedIn(rawText)
         if (commas) log("Numbers are printed with a decimal comma and stored with a point")
 
-        batched(current, toProcess.map { it.text }) { log(it) }?.let { id ->
+        batched(current, toProcess) { log(it) }?.let { id ->
             ingestRepo.save(current.copy(status = WAITING, batchId = id))
             return
         }
+
+        val money = DocumentCurrency(rawText)
+        if (money.only == null) log(if (money.named.isEmpty()) "The document names no currency, so its prices are taken to be in ${DocumentCurrency.HOME} unless a page was read otherwise" else "The document names several currencies (${money.named.keys.joinToString(", ")})")
+        val scans = if (pdf == null) emptyList() else scannedPages(pdf, rawText)
+        if (scans.isNotEmpty()) log("WARNING: page(s) ${pageList(scans)} are pictures without text and were not read. That is fine for a cover; a scanned price page has to be entered another way")
 
         // Later editions change nothing by themselves: they are compared, and a person decides (§4.3).
         val edition = mutableListOf<EditionProduct>().takeIf { refresh?.stages(supplier) == true }
@@ -193,21 +206,34 @@ open class CatalogIngestService(
         var failedChunks = 0
         var incompleteChunks = 0
         var consecutiveFailures = 0
+        var openPrices = 0
+        var codes = ReadCodes()
+        val outcomes = mutableMapOf<Int, List<ParsedProduct>>()
+        val disputes = mutableListOf<Pair<Long, Disputed>>()
+        val shared = pdf?.let { bytes -> runCatching { SharedPrices(bytes) }.getOrNull() }
         val workers = parallelism.coerceAtLeast(1)
         val pool = Executors.newFixedThreadPool(workers)
         try {
             toProcess.withIndex().chunked(workers).forEach { wave ->
                 val knownClasses = knownClassSchemas()
+                val before = codes
                 val futures = wave.map { (i, chunk) ->
                     // withIngest again: the run tag is thread-local and these calls are made on pool threads.
-                    i to pool.submit(Callable { llmService.withIngest(ingest.id) { extractCached(chunk.text, knownClasses) } })
+                    i to pool.submit(Callable { llmService.withIngest(ingest.id) { extractCached(chunk, knownClasses, before) } })
                 }
                 for ((i, future) in futures) {
                     val label = "Chunk ${i + 1}/${toProcess.size}"
                     val outcome = try {
-                        future.get().let { o -> o.copy(products = o.products.map { p ->
-                            p.copy(attributes = Make.corrected(if (commas) DecimalComma.plain(p.attributes) else p.attributes, p.mpn, p.name))
-                        }) }
+                        future.get().let { o ->
+                            val plain = o.products.map { p ->
+                                // A price in an unknown currency is worse than none: it would be quoted.
+                                val currency = if (p.price == null) null else money.of(p.currency, toProcess[i].text)
+                                if (p.price != null && currency == null) openPrices++
+                                p.copy(attributes = Make.corrected(if (commas) DecimalComma.plain(p.attributes) else p.attributes, p.mpn, p.name), price = p.price.takeIf { currency != null }, currency = currency)
+                            }
+                            val (settled, disputed) = Disputed.settle(plain, toProcess[i].text)
+                            o.copy(products = shared?.fill(settled, toProcess[i].pages) ?: settled, disputed = disputed)
+                        }
                     } catch (e: ExecutionException) {
                         val cause = e.cause ?: e
                         failedChunks++
@@ -225,26 +251,40 @@ open class CatalogIngestService(
                     }
                     consecutiveFailures = 0
                     if (outcome.stillTruncated) incompleteChunks++
+                    outcomes[i] = outcome.products
+                    codes = codes.with(outcome.products)
                     if (edition != null) {
                         outcome.products.forEach { p ->
-                            val (productClass, confidence, specs) = understand(p, outcome.products, supplier.id)
-                            edition += EditionProduct(findExisting(p, specs, supplier.id, said), productClass, confidence, p.name, p.mpn, specs, p.price, p.currency, toProcess[i].pages.takeIf { pdf != null })
+                            val (productClass, confidence, read) = understand(p, outcome.products, supplier.id)
+                            val existing = findExisting(p, read, supplier.id, said)
+                            // A figure this edition contradicts itself about says nothing about the one in the catalog.
+                            val open = outcome.disputed.firstOrNull { ChunkReader.identity(it.product) == ChunkReader.identity(p) }?.let { d -> names(productClass, d.values.mapValues { it.value.first }).keys }.orEmpty()
+                            val specs = if (existing == null || open.isEmpty()) read else read + own(existing).filterKeys { it in open }
+                            edition += EditionProduct(existing, productClass, confidence, p.name, p.mpn, specs, p.price, p.currency ?: DocumentCurrency.HOME, toProcess[i].pages.takeIf { pdf != null })
                         }
-                    } else saveProducts(outcome.products, supplier, source, seenIds, said, touchedClassIds, createdIds).forEach { pagesByProduct.putIfAbsent(it, toProcess[i].pages) }
+                    } else saveProducts(outcome.products, supplier, source, seenIds, said, touchedClassIds, createdIds).also { ids ->
+                        ids.forEach { pagesByProduct.putIfAbsent(it, toProcess[i].pages) }
+                        outcome.disputed.forEach { d -> outcome.products.indexOfFirst { ChunkReader.identity(it) == ChunkReader.identity(d.product) }.let { at -> if (at >= 0) disputes += ids[at] to d } }
+                    }
+                    if (outcome.disputed.isNotEmpty()) log("WARNING: ${outcome.disputed.size} order code(s) were read with two different values although they are printed once; those values are left out until a person decides: " +
+                        outcome.disputed.take(EXAMPLES).joinToString("; ") { d -> ChunkReader.identity(d.product) + " " + (d.values.map { (name, v) -> "$name ${v.first} or ${v.second}" } + listOfNotNull("price".takeIf { d.price })).joinToString(", ") })
                     log("$label: ${outcome.products.size} product(s)" + when {
                         outcome.fromCache -> " (from cache)"
-                        outcome.stillTruncated -> " (WARNING: some rows may be missing, the answer was still cut off after ${outcome.calls} calls)"
-                        outcome.calls > 1 -> " (answer hit the output limit; continued in ${outcome.calls} calls)"
+                        outcome.stillTruncated -> " (WARNING: some rows may be missing, the answer was cut off and ${outcome.calls} calls did not bring the rest)"
+                        outcome.calls > 1 -> " (asked again for what was missing, ${outcome.calls} calls)"
                         else -> ""
                     }, edition?.size ?: seenIds.size)
                 }
             }
         } finally {
             pool.shutdownNow()
+            shared?.close()
         }
+        if (openPrices > 0) log("WARNING: $openPrices price(s) were left out because the document does not say in which of its currencies they are")
+        val lost = unread(toProcess, outcomes, codes, paged = pdf != null) { log(it) }
         if (failedChunks == toProcess.size) throw LlmException("All ${toProcess.size} chunk(s) failed")
 
-        val complete = !capped && failedChunks == 0 && incompleteChunks == 0
+        val complete = !capped && failedChunks == 0 && incompleteChunks == 0 && !lost
         if (edition != null) {
             current = ingestRepo.save(current.copy(staged = true, complete = complete, itemsFound = edition.size))
             val staged = refresh!!.stage(current, edition, complete)
@@ -283,7 +323,9 @@ open class CatalogIngestService(
             }
         }
 
-        log("Finished: ${seenIds.size} product(s) from ${toProcess.size - failedChunks}/${toProcess.size} chunk(s)", seenIds.size)
+        ask(ingest.id, disputes)
+
+        log("Finished${if (complete) "" else ", but NOT COMPLETE"}: ${seenIds.size} product(s) from ${toProcess.size - failedChunks}/${toProcess.size} chunk(s)", seenIds.size)
         current = finish(current.copy(complete = complete), seenIds.size, complete)
 
         anchor(current, pdf, sheet, pagesByProduct, pagesByProduct.keys, createdIds, quiet = false) { log(it) }
@@ -317,26 +359,32 @@ open class CatalogIngestService(
         val products: List<ParsedProduct>,
         val calls: Int,
         val stillTruncated: Boolean,
-        val fromCache: Boolean = false
+        val fromCache: Boolean = false,
+        val disputed: List<Disputed> = emptyList()
     )
 
-    /** Serves the chunk from [chunkCacheRepo] when the same text was already extracted with this prompt and model. */
-    private fun extractCached(text: String, knownClasses: List<ClassSchema>): ChunkOutcome {
-        val repo = chunkCacheRepo ?: return extractCompletely(text, knownClasses)
-        val key = chunkKey(text)
-        repo.findByCacheKey(key)?.let { cached ->
-            return ChunkOutcome(mapper.readValue(cached.products), calls = 0, stillTruncated = false, fromCache = true)
-        }
-        val outcome = extractCompletely(text, knownClasses)
-        if (!outcome.stillTruncated) remember(key, outcome.products)
-        return outcome
+    /**
+     * What [chunkCacheRepo] holds of this text for this prompt and model is not asked again. It is checked like a new
+     * answer, so an earlier import that lost rows without noticing is made good by uploading the file once more.
+     */
+    private fun extractCached(chunk: CatalogChunker.Chunk, knownClasses: List<ClassSchema>, elsewhere: ReadCodes): ChunkOutcome {
+        val key = chunkKey(chunk.text)
+        val cached = chunkCacheRepo?.findByCacheKey(key)?.let { mapper.readValue<List<ParsedProduct>>(it.products) }
+        val read = ChunkReader(::isFatal) { text, already, only ->
+            if (only.isEmpty()) llmService.parseCatalogChunk(text, knownClasses, already) else llmService.parseCatalogChunk(text, knownClasses, already, only)
+        }.read(chunk, cached, elsewhere)
+        // "No products" about printed order codes is not worth keeping: the next import should ask again.
+        val doubtful = read.products.isEmpty() && chunk.parts.any { (page, text) -> Unread.of(page, text, elsewhere).isLoss }
+        if (!read.cutOff && read.calls > 0 && !doubtful) remember(key, read.products)
+        return ChunkOutcome(read.products, read.calls, read.cutOff, fromCache = cached != null && read.calls == 0)
     }
 
     private fun chunkKey(text: String) = sha256("$CATALOG_PROMPT_VERSION|$model|$text")
 
     private fun remember(key: String, products: List<ParsedProduct>) {
         try {
-            chunkCacheRepo?.save(CatalogChunkCache(cacheKey = key, products = mapper.writeValueAsString(products), productCount = products.size))
+            val row = chunkCacheRepo?.findByCacheKey(key) ?: CatalogChunkCache(cacheKey = key, products = "[]", productCount = 0)
+            chunkCacheRepo?.save(row.copy(products = mapper.writeValueAsString(products), productCount = products.size))
         } catch (_: DataIntegrityViolationException) { /* same chunk cached concurrently */ }
     }
 
@@ -344,40 +392,49 @@ open class CatalogIngestService(
         MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
     /**
-     * Extracts [text]. While the answer is cut off at the output token limit, asks again for the same whole
-     * text (so every table heading stays in view) listing what was already extracted, up to
-     * [MAX_CALLS_PER_CHUNK] calls. Stops early if a call adds nothing new.
+     * Holds the whole document against what was read of it: order codes are printed on its pages, and one that no product
+     * has is a row nobody read. True when so many are missing somewhere that the document does not count as read.
      */
-    private fun extractCompletely(text: String, knownClasses: List<ClassSchema>): ChunkOutcome {
-        val products = mutableListOf<ParsedProduct>()
-        val seen = linkedMapOf<String, MutableList<Stated>>()
-        var calls = 0
-        var truncated: Boolean
-        do {
-            val result = try {
-                llmService.parseCatalogChunk(text, knownClasses, seen.keys.toList())
-            } catch (e: LlmException) {
-                // A failed continuation must not throw away what the earlier calls extracted:
-                // keep it and flag the chunk as incomplete. The first call, and fatal errors, still fail the chunk.
-                if (calls == 0 || isFatal(e)) throw e
-                return ChunkOutcome(products, calls + 1, stillTruncated = true)
-            }
-            calls++
-            // A maker prints one type designation beside several ratings, and each of them is a product.
-            val fresh = result.products.filter { p ->
-                val entry = stated(p, p.attributes)
-                val same = seen.getOrPut(identity(p)) { mutableListOf() }
-                same.all(entry::differsFrom).also { if (it) same += entry }
-            }
-            products += fresh
-            truncated = result.truncated
-        } while (truncated && fresh.isNotEmpty() && calls < MAX_CALLS_PER_CHUNK)
-        return ChunkOutcome(products, calls, stillTruncated = truncated)
+    private fun unread(chunks: List<CatalogChunker.Chunk>, outcomes: Map<Int, List<ParsedProduct>>, codes: ReadCodes, paged: Boolean, log: (String) -> Unit): Boolean {
+        val open = outcomes.flatMap { (i, products) -> codes.withMentions(products).let { read -> chunks[i].parts.map { (page, text) -> Unread.of(page, text, read) } } }
+        val lost = open.filter { it.isLoss }
+        val known = lost.filter { it.knownOnly(codes).isLoss }
+        if (lost.isNotEmpty()) log("WARNING: " + (if (paged) "page(s) ${pageList(lost.map { it.page })}: " else "") + "${lost.sumOf { it.missing.size }} of ${lost.sumOf { it.printed }} printed order codes have no product, for example " +
+            lost.flatMap { it.missing.values.take(2) }.take(EXAMPLES).joinToString(", ") + (if (known.isEmpty()) ". They do not look like this catalog's own codes; please check" else ""))
+        (open - lost.toSet()).sumOf { it.missing.size }.let { if (it > 0) log("$it more code(s) are printed without a product of their own (accessories, standards, references)") }
+        val silent = outcomes.filterValues { it.isEmpty() }.keys.flatMap { chunks[it].parts }.filter { (_, text) -> text.lineSequence().count { l -> NUMBERS.findAll(l).take(3).count() == 3 } >= TABLE_ROWS }.map { it.first } - lost.map { it.page }.toSet()
+        if (silent.isNotEmpty()) log("Please check: no product was found" + (if (paged) " on page(s) ${pageList(silent)}" else " in part of the document") + ", which hold tables of numbers")
+        return known.isNotEmpty()
     }
 
-    /** The supplier's item number is the most specific identifier in a catalog, then the part number. */
-    private fun identity(p: ParsedProduct): String =
-        (p.attributes["item_no"]?.toString()?.takeIf { it.isNotBlank() } ?: p.mpn?.takeIf { it.isNotBlank() } ?: p.name).trim()
+    /** Pages that are a picture of text: nothing of them is in [text], and nothing else would say so. */
+    private fun scannedPages(pdf: ByteArray, text: String): List<Int> {
+        val empty = text.split('\u000C').dropLast(1).withIndex().filter { it.value.isBlank() }.map { it.index + 1 }
+        return if (empty.isEmpty()) emptyList() else runCatching { DocumentTriage.pictures(pdf, empty) }.getOrDefault(emptyList())
+    }
+
+    private fun pageList(pages: List<Int>): String = pages.distinct().sorted().let { p -> p.take(PAGES_NAMED).joinToString(", ") + if (p.size > PAGES_NAMED) " and ${p.size - PAGES_NAMED} more" else "" }
+
+    /** [specs] under the names the class uses. */
+    private fun names(productClass: ProductClass, specs: Map<String, Any>): Map<String, Any> = schemaService?.canonicalize(productClass.id, specs) ?: specs
+
+    private fun own(product: Product): Map<String, Any> = runCatching { mapper.readValue<Map<String, Any?>>(product.attributes) }.getOrDefault(emptyMap()).mapNotNull { (k, v) -> v?.let { k to it } }.toMap()
+
+    /** One question per figure that was left out. Its names are looked up last, because the import may have merged some. */
+    private fun ask(ingestId: Long, disputes: List<Pair<Long, Disputed>>) {
+        val repo = diffRepo?.takeIf { disputes.isNotEmpty() } ?: return
+        val classes = productRepo.findAllById(disputes.map { it.first }.distinct()).associate { it.id to it.productClass }
+        repo.saveAll(disputes.flatMap { (id, d) ->
+            val productClass = classes[id] ?: return@flatMap emptyList()
+            val units = attrDefRepo.findByProductClassId(productClass.id)
+            fun read(pick: (Pair<Any, Any>) -> Any) = unitService.normalizeAttributes(names(productClass, d.values.mapValues { pick(it.value) }), units)
+            val (one, other) = read { it.first } to read { it.second }
+            one.keys.filter { it in other }.map { name ->
+                CatalogDiff(ingestId = ingestId, productId = id, change = CatalogDiff.Change.FIELD_CHANGED, field = name, oldValue = one[name].toString(), newValue = other[name].toString(),
+                    oldProvenance = Provenance.LLM_PARSE.name, newProvenance = Provenance.LLM_PARSE.name)
+            }
+        })
+    }
 
     private fun knownClassSchemas(): List<ClassSchema> =
         productClassRepo.findAll().map { pc ->
@@ -390,11 +447,9 @@ open class CatalogIngestService(
     private fun isFatal(e: Throwable): Boolean =
         e is LlmException && e.message?.let { FATAL_LLM_ERROR.containsMatchIn(it) } == true
 
-    private fun stated(p: ParsedProduct, specs: Map<String, Any>) = Stated(p.attributes["item_no"]?.toString(), p.mpn, p.name, specs, p.price, p.currency)
-
     /** The stored product [p] is an entry of. [said]: what this document has said about stored products so far. */
     private fun findExisting(p: ParsedProduct, specs: Map<String, Any>, supplierId: Long, said: MutableMap<Long, Stated>): Product? {
-        val entry = stated(p, specs)
+        val entry = Stated.of(p, specs)
         return finder.find(supplierId, entry, said)?.also { said[it.id] = entry }
     }
 
@@ -441,7 +496,7 @@ open class CatalogIngestService(
                 ))
                 seenIds.add(saved.id)
                 createdIds.add(saved.id)
-                said[saved.id] = stated(p, normalizedAttrs)
+                said[saved.id] = Stated.of(p, normalizedAttrs)
                 saved
             }
 
@@ -456,7 +511,7 @@ open class CatalogIngestService(
                             price = existingPrice.price, currency = existingPrice.currency))
                     }
                     productPriceRepo.save(ProductPrice(productId = product.id,
-                        price = p.price, currency = p.currency))
+                        price = p.price, currency = p.currency ?: DocumentCurrency.HOME))
                 } catch (_: Exception) { /* price save failed; product already saved, continue */ }
             }
             product.id
@@ -496,7 +551,12 @@ open class CatalogIngestService(
     companion object {
         const val WAITING = "WAITING"
         private const val MAX_CONSECUTIVE_FAILURES = 3
-        private const val MAX_CALLS_PER_CHUNK = 8
+        /** As many codes as a line of the log can name. */
+        private const val EXAMPLES = 5
+        private const val PAGES_NAMED = 30
+        /** So many lines with three numbers are a table. */
+        private const val TABLE_ROWS = 15
+        private val NUMBERS = Regex("""(?<![A-Za-z\d.,])\d+(?:[.,]\d+)*(?![A-Za-z\d])""")
         /** Fewer chunks than this are not worth the wait. */
         private const val MIN_BATCH = 4
         private val WORDS = mapOf(CatalogDiff.Change.NEW to "new product(s)", CatalogDiff.Change.FIELD_CHANGED to "changed value(s)",

@@ -31,6 +31,14 @@ class DocumentTriageTest {
     }
 
     @Test
+    fun `of the pages without text only the pictures are named`() {
+        val scan = pdfOf("rotated-scan")
+
+        assertThat(DocumentTriage.pictures(scan, listOf(1, 99))).containsExactly(1)
+        assertThat(DocumentTriage.pictures(pdfOf("page-spanning-table"), listOf(1))).isEmpty()
+    }
+
+    @Test
     fun `a scanned page is routed to vision, not to the text parser`() {
         // rotated-scan's first page is a bitmap. Sent to T3 it would return nothing and read as a page with no
         // products; the whole point of triage is to tell those two apart.

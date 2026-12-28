@@ -146,4 +146,43 @@ class CatalogIngestIdentityTest {
 
         assertThat(rows).hasSize(1)
     }
+
+    private fun rated(type: String, vararg specs: Pair<String, Any>, price: String? = null, itemNo: String? = null) =
+        ParsedProduct("AC Motor", type, type, price?.toBigDecimal(), "EUR", mapOf(*specs) + listOfNotNull(itemNo?.let { "item_no" to it }))
+
+    private fun powers() = rows.map { Regex("\"power_kw\":\"?([^\",}]+)").find(it.attributes)?.groupValues?.get(1) }
+
+    @Test
+    fun `one type printed beside two ratings is two products, also when the type is given as the item number`() {
+        ingestProducts(rated("K21R 132 S4-2", "power_kw" to "4.2/5.3"), rated("K21R 132 S4-2", "power_kw" to "4.9/5.9", itemNo = "K21R 132 S4-2"), rated("K11R 112 M2", "power_kw" to 3.3), rated("K11R 112 M2", "power_kw" to 4.1))
+
+        assertThat(powers()).containsExactlyInAnyOrder("4.2/5.3", "4.9/5.9", "3.3", "4.1")
+    }
+
+    @Test
+    fun `reading the same catalog again finds each rating, and a corrected one is still the same product`() {
+        ingestProducts(rated("K11R", "power_kw" to 3.3), rated("K11R", "power_kw" to 4.1))
+        val before = rows.map { it.id }
+
+        ingestProducts(rated("K11R", "power_kw" to 4.1), rated("K11R", "power_kw" to "3,3"))
+        assertThat(rows.map { it.id }).containsExactlyInAnyOrderElementsOf(before)
+
+        ingestProducts(rated("K11R", "power_kw" to 3.3), rated("K11R", "power_kw" to 4.2))
+        assertThat(rows.map { it.id }).containsExactlyInAnyOrderElementsOf(before)
+        assertThat(powers()).containsExactlyInAnyOrder("3.3", "4.2")
+    }
+
+    @Test
+    fun `other words, a missing figure or another spelling of it do not make a second product`() {
+        ingestProducts(rated("K11R", "power_kw" to 3.0, "housing" to "iron"), rated("K11R", "power_kw" to "3,0", "housing" to "cast iron"), rated("K11R", "poles" to 2))
+
+        assertThat(rows).hasSize(1)
+    }
+
+    @Test
+    fun `an order number of the supplier's own is one product whatever its rows say`() {
+        ingestProducts(rated("TRS-RID", "volts" to 230, itemNo = "4XH90"), rated("TRS-RID", "volts" to 460, itemNo = "4XH90"))
+
+        assertThat(rows).hasSize(1)
+    }
 }

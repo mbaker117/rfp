@@ -100,6 +100,21 @@ class CatalogRefreshDbTest(
     }
 
     @Test
+    fun `one part number with two ratings or two prices stays two products in every edition`() {
+        val rows = arrayOf(item("T1", "10", specs = arrayOf("breaking_capacity_ka" to 25)), item("T1", "10", specs = arrayOf("breaking_capacity_ka" to 36)), item("T2", "10"), item("T2", "13.8"))
+        import(*rows)
+        fun all() = products.findBySupplierId(supplier.id).map { it.mpn to (ObjectMapper().readTree(it.attributes)["breaking_capacity_ka"]?.asInt() ?: prices.findById(it.id).get().price!!.toDouble()) }
+        assertThat(all()).containsExactlyInAnyOrder("T1" to 25, "T1" to 36, "T2" to 10.0, "T2" to 13.8)
+        assertThat(waiting(import(*rows))).isEmpty()
+
+        val three = import(*rows, item("T1", "10", specs = arrayOf("breaking_capacity_ka" to 50)), item("N1", specs = arrayOf("breaking_capacity_ka" to 6)), item("N1", specs = arrayOf("breaking_capacity_ka" to 10)))
+        assertThat(waiting(three).map { it.newValue }).containsExactlyInAnyOrder("Breaker T1", "Breaker N1", "Breaker N1")
+        refresh.acceptAll(three.id, Group.ALL, reviewer)
+        em.flush(); em.clear()
+        assertThat(all()).hasSize(7).contains("T1" to 50, "N1" to 6, "N1" to 10)
+    }
+
+    @Test
     fun `accepting everything makes the live catalog the new edition`() {
         first()
         attributes.save(ProductAttribute(productId = product("A1").id, attrDefId = ka.id, valueNum = BigDecimal("25"), unit = "kA", provenance = Provenance.LLM_PARSE, confidence = 0.6f, sourceAnchor = """{"page":1}"""))

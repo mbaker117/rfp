@@ -21,7 +21,7 @@ data class EditionProduct(
     val existing: Product?, val productClass: ProductClass, val classConfidence: Float?, val name: String, val mpn: String?,
     val attributes: Map<String, Any>, val price: BigDecimal?, val currency: String, val pages: IntRange?,
 ) {
-    val key: String get() = ProductFinder.key(attributes["item_no"], mpn, name)
+    internal val stated: Stated get() = Stated(attributes["item_no"]?.toString(), mpn, name, attributes, price, currency)
 }
 
 /**
@@ -51,7 +51,7 @@ open class CatalogRefreshService(
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
-    private val finder = ProductFinder(products)
+    private val finder = ProductFinder(products) { id -> prices.findById(id).orElse(null)?.let { p -> p.price?.let { it to p.currency } } }
 
     enum class Group { ALL, NEW, PRICES, MISSING }
 
@@ -72,15 +72,15 @@ open class CatalogRefreshService(
     open fun stage(ingest: CatalogIngest, edition: List<EditionProduct>, complete: Boolean): Staged {
         val supplierId = ingest.supplier.id
         suppliers.lock(supplierId)
-        // A catalog may list a product twice; the later entry stands, as it does in a first import.
+        // A catalog may list a product twice; the later entry stands, as it does in a first import. Another rating of the same type is another product.
         val live = linkedMapOf<Long, EditionProduct>()
-        val fresh = linkedMapOf<String, EditionProduct>()
-        edition.forEach { e -> if (e.existing != null) live[e.existing.id] = e else fresh[e.key] = e }
-        supersede(supplierId, live.keys, fresh.keys, complete)
+        val fresh = mutableListOf<EditionProduct>()
+        edition.forEach { e -> if (e.existing != null) live[e.existing.id] = e else e.stated.let { s -> fresh.indexOfFirst { it.stated.key == s.key && !s.differsFrom(it.stated) } }.let { if (it < 0) fresh += e else fresh[it] = e } }
+        supersede(supplierId, live.keys, fresh.map { it.stated.key }.toSet(), complete)
 
         val refused = diffs.findStaged(supplierId, Resolution.REJECTED)
         val refusedValues = refused.filter { it.field != null }.map { Triple(it.productId, it.field, it.newValue) }.toSet()
-        val refusedNew = stagedRepo.findAllById(refused.filter { it.change == Change.NEW }.mapNotNull { it.stagedId }).map(::keyOf).toSet()
+        val refusedNew = stagedRepo.findAllById(refused.filter { it.change == Change.NEW }.mapNotNull { it.stagedId }).map(::statedBy).groupBy { it.key }
 
         var known = 0
         val unsourced = mutableSetOf<Long>()
@@ -101,8 +101,9 @@ open class CatalogRefreshService(
                 if (new.isNotEmpty()) { val row = save(ingest, e); found += new.map { it.copy(ingestId = ingest.id, stagedId = row.id) } }
             }
         }
-        fresh.forEach { (key, e) ->
-            if (key in refusedNew) known++
+        fresh.forEach { e ->
+            // Turned down once is turned down, whatever it costs by now.
+            if (refusedNew[e.stated.key].orEmpty().any { !e.stated.copy(price = null).differsFrom(it) }) known++
             else found += CatalogDiff(ingestId = ingest.id, change = Change.NEW, newValue = e.name, newProvenance = READ, staged = true, stagedId = save(ingest, e).id)
         }
         if (complete && edition.isNotEmpty()) {
@@ -118,7 +119,7 @@ open class CatalogRefreshService(
     /** What an older edition still asks is asked again by this one, for every product this one covers. */
     private fun supersede(supplierId: Long, live: Set<Long>, fresh: Set<String>, complete: Boolean) {
         val waiting = diffs.findStaged(supplierId, Resolution.PENDING)
-        val keys = stagedRepo.findAllById(waiting.filter { it.productId == null }.mapNotNull { it.stagedId }).associate { it.id to keyOf(it) }
+        val keys = stagedRepo.findAllById(waiting.filter { it.productId == null }.mapNotNull { it.stagedId }).associate { it.id to statedBy(it).key }
         diffs.deleteAllInBatch(waiting.filter { complete || it.productId in live || keys[it.stagedId] in fresh })
     }
 
@@ -284,7 +285,7 @@ open class CatalogRefreshService(
 
     private fun create(ingest: CatalogIngest, e: StagedProduct): Long {
         // Somebody may have added it meanwhile; a second one would split its offers.
-        finder.find(ingest.supplier.id, read(e.attributes)["item_no"]?.toString(), e.mpn, e.name)?.let { return it.id }
+        finder.find(ingest.supplier.id, statedBy(e), changed = false)?.let { return it.id }
         val product = products.save(Product(supplier = ingest.supplier, productClass = e.classId?.let { classes.findById(it).orElse(null) }, name = e.name, mpn = e.mpn,
             attributes = e.attributes, classConfidence = e.classConfidence, source = "upload"))
         e.price?.let { price(product, it, e.currency ?: "JOD") }
@@ -361,7 +362,7 @@ open class CatalogRefreshService(
 
     private fun ByteArray.isPdf() = size > 4 && String(this, 0, 4, Charsets.ISO_8859_1) == "%PDF"
 
-    private fun keyOf(s: StagedProduct) = ProductFinder.key(read(s.attributes)["item_no"], s.mpn, s.name)
+    private fun statedBy(s: StagedProduct) = read(s.attributes).let { Stated(it["item_no"]?.toString(), s.mpn, s.name, it, s.price, s.currency) }
     private fun read(json: String): Map<String, Any> = mapper.readValue<Map<String, Any?>>(json).mapNotNull { (k, v) -> v?.let { k to it } }.toMap()
     private fun squeeze(s: String) = s.trim().replace(Regex("\\s+"), " ")
     private fun plain(n: BigDecimal) = n.stripTrailingZeros().toPlainString()

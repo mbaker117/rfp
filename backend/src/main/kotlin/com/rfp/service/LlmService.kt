@@ -376,10 +376,12 @@ class LlmService(
     fun parseCatalogChunk(
         rawText: String,
         knownClasses: List<ClassSchema>,
-        alreadyExtracted: List<String> = emptyList()
+        alreadyExtracted: List<String> = emptyList(),
+        /** Order codes printed in the text that no answer has mentioned yet: only these are asked for. */
+        only: List<String> = emptyList()
     ): CatalogBatchResult =
         // Skip cache — site content varies. Routed and recorded per call: catalog extraction is most of the spend.
-        catalogResult(route(CATALOG_TASK, llmClient, catalogInstructions(knownClasses, alreadyExtracted), rawText.take(CATALOG_TEXT_LIMIT)))
+        catalogResult(route(CATALOG_TASK, llmClient, catalogInstructions(knownClasses, alreadyExtracted, only), rawText.take(CATALOG_TEXT_LIMIT)))
 
     /** Whether the model that reads catalogs can be asked in a batch, for half the price and within a day (§8.1). */
     fun canBatchCatalogs(): Boolean = router.batching(CATALOG_TASK, llmClient) != null
@@ -401,9 +403,18 @@ class LlmService(
         return answers.mapNotNull { (key, answer) -> answer?.let { runCatching { catalogResult(it) }.getOrNull() }?.let { key to it } }.toMap()
     }
 
-    private fun catalogInstructions(knownClasses: List<ClassSchema>, alreadyExtracted: List<String> = emptyList()): String {
+    private fun catalogInstructions(knownClasses: List<ClassSchema>, alreadyExtracted: List<String> = emptyList(), only: List<String> = emptyList()): String {
         // Continuation of a cut-off answer: same text (so table headings stay in view), skip what we have.
-        val continuation = if (alreadyExtracted.isEmpty()) "" else """
+        val continuation = if (only.isNotEmpty()) """
+
+            ONLY THESE
+            An earlier reading of this catalog missed products. Extract only the products with these order codes, each
+            with all the specs and the price printed for its own row:
+            ${only.joinToString(", ")}
+            Every one of them stands in the text. Leave a code out only when the text merely refers to it (an index, a
+            standard, a part of another product), and do not extract any other product.
+            Respond with the JSON object only, starting with {"products".
+        """.trimIndent() else if (alreadyExtracted.isEmpty()) "" else """
 
             ALREADY EXTRACTED
             Products with these identifiers were already extracted from this same text in an earlier call:
@@ -481,7 +492,7 @@ class LlmService(
                     name = p["name"].asText(),
                     mpn = p["mpn"]?.takeIf { !it.isNull }?.asText(),
                     price = p["price"]?.takeIf { !it.isNull }?.let { catalogPrice(it.asText()) },
-                    currency = p["currency"]?.takeIf { !it.isNull }?.asText()?.takeIf { it.isNotBlank() } ?: "JOD",
+                    currency = p["currency"]?.takeIf { !it.isNull }?.asText()?.takeIf { it.isNotBlank() },
                     attributes = p["attributes"]?.takeIf { it.isObject }?.let { mapper.readValue(it.toString()) } ?: emptyMap()
                 )
             },

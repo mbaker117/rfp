@@ -12,7 +12,8 @@ data class ParsedProduct(
     val name: String,
     val mpn: String?,
     val price: BigDecimal?,
-    val currency: String = "JOD",
+    /** As the model named it, until the import has checked it against the document. */
+    val currency: String? = null,
     val attributes: Map<String, Any> = emptyMap()
 )
 

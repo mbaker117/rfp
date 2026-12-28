@@ -41,12 +41,14 @@ class CatalogIngestChunkingTest {
 
     private val chunkCache = java.util.concurrent.ConcurrentHashMap<String, CatalogChunkCache>()
     private val chunkCacheRepo = mockk<CatalogChunkCacheRepository>()
+    private val asked = mutableListOf<CatalogDiff>()
+    private val diffRepo = mockk<CatalogDiffRepository> { every { saveAll(any<List<CatalogDiff>>()) } answers { firstArg<List<CatalogDiff>>().also { asked += it } } }
 
     private fun service(maxChunks: Int = 150, parallelism: Int = 2, chunkChars: Int = 50, model: String = "model-a") = CatalogIngestService(
         supplierRepo, productClassRepo, attrDefRepo, productRepo,
         productPriceRepo, priceHistoryRepo, ingestRepo, llmService, unitService, docParser,
         chunkChars = chunkChars, maxChunks = maxChunks, parallelism = parallelism,
-        chunkCacheRepo = chunkCacheRepo, model = model
+        chunkCacheRepo = chunkCacheRepo, model = model, diffRepo = diffRepo
     )
 
     private fun productFor(chunk: String): List<ParsedProduct> {
@@ -207,7 +209,7 @@ class CatalogIngestChunkingTest {
         verify { llmService.parseCatalogChunk(denseTable, any(), listOf("GD-1", "GD-2", "GD-3")) }
         verify { llmService.parseCatalogChunk(denseTable, any(), listOf("GD-1", "GD-2", "GD-3", "GD-4", "GD-5", "GD-6")) }
         val done = savedIngests.last()
-        assertThat(done.stepLog).contains("Chunk 1/1: 8 product(s) (answer hit the output limit; continued in 3 calls)")
+        assertThat(done.stepLog).contains("Chunk 1/1: 8 product(s) (asked again for what was missing, 3 calls)")
         assertThat(done.stepLog).doesNotContain("WARNING")
         assertThat(done.status).isEqualTo("DONE")
     }
@@ -370,5 +372,61 @@ class CatalogIngestChunkingTest {
 
         assertThat(savedIngests.last().status).isEqualTo("DONE")
         assertThat(savedIngests.last().stepLog).contains("Attribute definitions were not updated: db hiccup")
+    }
+
+    private fun breaker(n: Int, amps: Any = n) = ParsedProduct("Gas Detector", "Breaker $n", "1SDA0670${n}R1", null, null, mapOf("item_no" to "1SDA0670${n}R1", "rated_current_a" to amps))
+    private val breakers = "In (A) Ordering code L.P. (₹)\n" + (10..29).joinToString("\n") { "$it 1SDA0670${it}R1 1,250" }
+
+    @Test
+    fun `a part full of order codes answered with no products makes the import incomplete and is not cached`() {
+        every { llmService.parseCatalogChunk(any(), any(), any(), any()) } returns ok(emptyList())
+        existingProducts.add(Product(id = 1L, supplier = supplier, productClass = productClass, name = "Old", source = "upload"))
+
+        service(chunkChars = 5000).runIngest(ingest, breakers, "upload")
+
+        val done = savedIngests.last()
+        assertThat(done.complete).isFalse()
+        assertThat(done.stepLog).contains("WARNING: 20 of 20 printed order codes have no product, for example 1SDA067010R1", "NOT COMPLETE")
+        assertThat(savedProducts).noneMatch { it.isStale }
+        assertThat(chunkCache.values).noneMatch { it.productCount == 0 }
+    }
+
+    @Test
+    fun `the second question brings the lost rows, and the import is complete`() {
+        every { llmService.parseCatalogChunk(any(), any(), any(), any()) } answers {
+            ok(lastArg<List<String>>().map { breaker(it.substring(8, 10).toInt()) })
+        }
+
+        service(chunkChars = 5000).runIngest(ingest, breakers, "upload")
+
+        assertThat(savedProducts).hasSize(20)
+        assertThat(savedIngests.last().complete).isTrue()
+        assertThat(savedIngests.last().stepLog).doesNotContain("WARNING")
+        assertThat(chunkCache.values.single().productCount).isEqualTo(20)
+    }
+
+    @Test
+    fun `a figure read two ways for one code is left out and asked about`() {
+        every { llmService.parseCatalogChunk(any(), any(), any()) } returns ok((10..29).map { breaker(it) } + breaker(12, amps = 13))
+        every { productRepo.findAllById(any()) } answers { firstArg<Iterable<Long>>().toSet().let { ids -> savedProducts.filter { it.id in ids } } }
+
+        service(chunkChars = 5000).runIngest(ingest, breakers, "upload")
+
+        val product = savedProducts.single { it.mpn == "1SDA067012R1" }
+        assertThat(product.attributes).doesNotContain("rated_current_a")
+        assertThat(asked.map { listOf(it.productId, it.field, it.oldValue, it.newValue, it.staged) }).containsExactly(listOf(product.id, "rated_current_a", "12", "13", false))
+        assertThat(savedIngests.last().stepLog).contains("1SDA067012R1 rated_current_a 12 or 13")
+    }
+
+    @Test
+    fun `a price is stored in the document's currency and not in the one a model guessed`() {
+        val stored = mutableListOf<ProductPrice>()
+        every { productPriceRepo.findById(any()) } returns java.util.Optional.empty()
+        every { productPriceRepo.save(any()) } answers { firstArg<ProductPrice>().also { stored += it } }
+        every { llmService.parseCatalogChunk(any(), any(), any()) } returns ok((10..29).map { breaker(it).copy(price = java.math.BigDecimal(1250), currency = "JOD") })
+
+        service(chunkChars = 5000).runIngest(ingest, breakers, "upload")
+
+        assertThat(stored.map { it.currency }).hasSize(20).containsOnly("INR")
     }
 }

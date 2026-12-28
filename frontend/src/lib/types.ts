@@ -230,6 +230,8 @@ export interface IngestRecord {
   errorMsg: string | null;
   itemsFound: number | null;
   stepLog: string | null;
+  /** False for a finished import that did not read the whole document. */
+  complete: boolean;
 }
 
 export interface AdminTender {

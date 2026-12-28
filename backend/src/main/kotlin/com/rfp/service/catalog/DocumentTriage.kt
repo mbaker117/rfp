@@ -80,6 +80,9 @@ object DocumentTriage {
         Profile(emptyList(), Script.UNKNOWN, error = "could not open as PDF: ${e.message}")
     }
 
+    /** Those of [pages] that carry an image: with no text on them, they are pictures of a page. */
+    fun pictures(bytes: ByteArray, pages: List<Int>): List<Int> = org.apache.pdfbox.Loader.loadPDF(bytes).use { document -> pages.filter { it <= document.numberOfPages && hasImage(document.getPage(it - 1)) } }
+
     private fun profileOf(page: Int, text: String, rotation: Int, hasImage: Boolean): PageProfile {
         val characters = text.count { !it.isWhitespace() }
         val tableRows = text.lineSequence().count { line -> TABLE_ROW.containsMatchIn(line) }

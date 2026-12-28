@@ -246,4 +246,20 @@ class CatalogReviewServiceTest {
         service.fix(9, "\u0665\u0660", reviewer)
         assertThat(attributeSlot.captured.valueNum).isEqualByComparingTo("50")
     }
+
+    @Test
+    fun `deciding between two readings of a figure the import left out writes it`() {
+        val (attributeSlot, _) = stubRepos(diff(old = "160", new = "320").copy(field = "rated_current_a"))
+        val breaker = def(3, "rated_current_a")
+        every { attrDefRepo.findByProductClassId(1) } returns listOf(breaker)
+        val products = mockk<com.rfp.repository.ProductRepository> {
+            every { findById(7) } returns Optional.of(com.rfp.domain.Product(id = 7, supplier = com.rfp.domain.Supplier(id = 1, name = "ABB"), productClass = breaker.productClass, name = "Breaker", source = "upload"))
+        }
+
+        CatalogReviewService(diffRepo, attributeRepo, attrDefRepo, productRepo = products).accept(9, reviewer)
+
+        assertThat(attributeSlot.captured.attrDefId).isEqualTo(3)
+        assertThat(attributeSlot.captured.valueNum).isEqualByComparingTo("320")
+        assertThat(attributeSlot.captured.provenance).isEqualTo(Provenance.HUMAN)
+    }
 }

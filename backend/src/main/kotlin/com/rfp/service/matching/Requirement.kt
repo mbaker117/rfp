@@ -8,7 +8,7 @@ import com.rfp.service.tender.Units
 object SafetyCritical {
     fun byName(name: String): Boolean = NAMES.containsMatchIn(name)
 
-    private val NAMES = Regex("""(^|_)(breaking_capacity|short_circuit|interrupting_rating|voltage|pressure_rating|working_pressure|max_pressure|ip_rating|insulation_class|fire_rating|hazardous|explosion)""")
+    private val NAMES = Regex("""(^|_)(breaking_capacity|short_circuit|interrupting_rating|voltage|pressure_rating|working_pressure|max_pressure|ip_rating|insulation_class|thermal_class|fire_rating|hazardous|explosion)""")
 }
 
 /**
@@ -37,6 +37,12 @@ object HasToFit {
         }
     }
 
+    /** The speed a motor turns at, which the catalog may give as that of its field instead. */
+    fun runs(name: String, className: String): Boolean {
+        val words = name.lowercase().split('_').filter { it.isNotEmpty() }
+        return words.lastOrNull() == "rpm" && words.none { it in LIMITS || it == "output" || it == "input" } && !StandIn.isFieldSpeed(name) && !speedLimit(words, className)
+    }
+
     /** The speed a bearing, coupling or grinding wheel can take, or what may be put into a reducer. */
     private fun speedLimit(words: List<String>, className: String) =
         "at" in words || ACCESSORY.containsMatchIn(className) || "nameplate" !in words && "output" !in words && TAKES_SPEED.containsMatchIn(className)
@@ -63,7 +69,7 @@ object HasToFit {
 /** One thing the tender asks for, ready to be compared. */
 data class Requirement(
     val name: String,
-    /** `eq`, `gte`, `lte`, `gt`, `lt`, `range_contains`, `superset`, `brand`, [FITS], [NEAR] or [UNDEFINED]. */
+    /** `eq`, `gte`, `lte`, `gt`, `lt`, `range_contains`, `superset`, `brand`, [FITS], [NEAR], [SLIP] or [UNDEFINED]. */
     val op: String,
     val value: IndexValue,
     /** As the line states it, for display. */
@@ -77,6 +83,8 @@ data class Requirement(
     val unit: String? = null,
     /** The class defines this property. */
     val known: Boolean = true,
+    /** The property that answers for this speed when a product does not state it, see [StandIn]. */
+    val fieldSpeed: String? = null,
     /** `ac` or `dc`, when the tender says which for a voltage. */
     val current: String? = null,
 ) {
@@ -108,6 +116,8 @@ data class Requirement(
         const val FITS = "fits"
         /** About the number asked for: a speed, or a size the tender calls approximate. */
         const val NEAR = "near"
+        /** The speed of the field for the speed under load, which is up to a tenth lower. */
+        const val SLIP = "slip"
 
         /**
          * [attributes] is the matcher's view of the line; [contract] the full Line Contract, which knows whether the
@@ -129,6 +139,7 @@ data class Requirement(
                     // The tender's own "min." or "max." outranks the usual sense of the property.
                     comparators[asked] in STATED && value.num != null -> comparators.getValue(asked)
                     def == null && value.num != null -> UNDEFINED
+                    StandIn.isFieldSpeed(name) && value.num != null -> SLIP
                     // A class that asks for exactly this value, as gearmotors do for their speed, is left at that.
                     def != null -> HasToFit.of(def)?.let { if (comparators[asked] == "approx") NEAR else it } ?: def.matchOp
                     else -> "eq"
@@ -136,6 +147,7 @@ data class Requirement(
                 // "At least" means nothing for a word, so such a pair is compared for equality.
                 Requirement(name, if (op in NUMERIC && value.num == null) "eq" else op, value, stated, fixed, safety,
                     informational = def?.requiredForCompliance == false && !fixed, unit = def?.canonicalUnit, known = def != null,
+                    fieldSpeed = StandIn.FIELD_SPEED.takeIf { value.num != null && op in SPEEDS && def != null && HasToFit.runs(name, def.productClass.name) },
                     current = if (value.num != null && Units.ofProperty(name)?.let(Units::dimension) == "voltage") IndexValue.current("$stated ${printed[asked].orEmpty()}") else null)
             }
         }
@@ -152,6 +164,7 @@ data class Requirement(
         }
 
         private val STATED = setOf("gte", "lte", "gt", "lt")
-        internal val NUMERIC = STATED + "range_contains" + NEAR + FITS
+        internal val NUMERIC = STATED + "range_contains" + NEAR + FITS + SLIP
+        private val SPEEDS = setOf("eq", NEAR, FITS)
     }
 }

@@ -49,7 +49,7 @@ data class ComplianceVerdict(
 
     companion object {
         /** Raise it when the same line and product could get another verdict. */
-        const val ENGINE = "m4-1.12"
+        const val ENGINE = "m4-1.13"
 
         /**
          * Fail-safe (§6.5). One known shortfall makes the line a deviation, a safety matter or not: the spec names only
@@ -106,12 +106,13 @@ open class ComplianceChecker(
                 })
             val results = compared.mapIndexed { i, r ->
                 val txt = if (r.op == Requirement.BRAND) offered[p.id]?.get(Requirement.BRAND) else offered[p.id]?.get(r.name)
+                    ?: r.fieldSpeed?.let { offered[p.id]?.get(it) }?.let { "$it rpm (synchronous)" }
                 // The catalog's own spelling, unless what was compared is a correction of it.
                 val own = stored[r.name]?.takeIf { it.isValueNode && !it.isNull }?.asText()?.takeIf { IndexValue.of(r.name, it)?.txt == txt }
                 val answer = answers[p.id]?.answers?.get(i) ?: Answer.UNVERIFIABLE
                 val value = own ?: txt
                 AttributeResult(r.name, r.text, value?.let { r.withUnit(it) }, answer, cause(r, answer, value),
-                    value?.let { sources[p.id]?.get(r.name) ?: if (p.source == "scrape") "scrape" else "llm_parse" }, r.safety, r.informational)
+                    value?.let { sources[p.id]?.let { it[r.name] ?: it[StandIn.of(r.name)] } ?: if (p.source == "scrape") "scrape" else "llm_parse" }, r.safety, r.informational)
             }
             p.id to ComplianceVerdict(lineId, p.id, identity + results, staleness(p, checked[p.id]))
         }

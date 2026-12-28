@@ -185,4 +185,12 @@ class CatalogIngestIdentityTest {
 
         assertThat(rows).hasSize(1)
     }
+
+    @Test
+    fun `figures copied from a page with decimal commas are stored with a point`() {
+        every { llmService.parseCatalogChunk(any(), any(), any()) } returns CatalogBatchResult(listOf(rated("W41R", "power_kw" to "0,37")), truncated = false)
+        service().runIngest(ingest, (1..12).joinToString("\n") { "$it,5 W41R 1.310,00" }, "upload")
+
+        assertThat(powers()).containsExactly("0.37")
+    }
 }

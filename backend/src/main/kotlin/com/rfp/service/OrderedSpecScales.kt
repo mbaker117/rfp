@@ -12,10 +12,14 @@ package com.rfp.service
  */
 object OrderedSpecScales {
 
+    private val THERMAL get() = mapOf("a" to 105.0, "b" to 130.0, "f" to 155.0, "h" to 180.0, "n" to 200.0)
+
     /** Spec name -> value -> rank. Ranks are the real quantity where there is one, so they read as themselves. */
     private val SCALES: Map<String, Map<String, Double>> = mapOf(
         // Insulation class, ranked by its maximum winding temperature in °C.
-        "insulation_class" to mapOf("a" to 105.0, "b" to 130.0, "f" to 155.0, "h" to 180.0, "n" to 200.0),
+        "insulation_class" to THERMAL,
+        // What IEC catalogs call it, printed as "155 (F)".
+        "thermal_class" to THERMAL,
         // IEC 60034-30 efficiency classes.
         "motor_efficiency_group" to mapOf("ie1" to 1.0, "ie2" to 2.0, "ie3" to 3.0, "ie4" to 4.0, "ie5" to 5.0),
         "efficiency_group" to mapOf("ie1" to 1.0, "ie2" to 2.0, "ie3" to 3.0, "ie4" to 4.0, "ie5" to 5.0)

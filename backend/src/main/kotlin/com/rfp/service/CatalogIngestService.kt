@@ -11,6 +11,7 @@ import com.rfp.service.catalog.CatalogRefreshService
 import com.rfp.service.catalog.ClassMatcher
 import com.rfp.service.catalog.DocumentStore
 import com.rfp.service.catalog.EditionProduct
+import com.rfp.service.catalog.DecimalComma
 import com.rfp.service.catalog.ProductFinder
 import com.rfp.service.catalog.Stated
 import org.springframework.beans.factory.annotation.Value
@@ -171,6 +172,9 @@ open class CatalogIngestService(
         log("Document: ${rawText.length} chars in ${chunks.size} chunk(s)" +
             if (capped) "; processing the first ${toProcess.size} only (capped by rfp.catalog.max-chunks, the rest of the document is skipped)" else "")
 
+        val commas = DecimalComma.usedIn(rawText)
+        if (commas) log("Numbers are printed with a decimal comma and stored with a point")
+
         batched(current, toProcess.map { it.text }) { log(it) }?.let { id ->
             ingestRepo.save(current.copy(status = WAITING, batchId = id))
             return
@@ -199,7 +203,7 @@ open class CatalogIngestService(
                 for ((i, future) in futures) {
                     val label = "Chunk ${i + 1}/${toProcess.size}"
                     val outcome = try {
-                        future.get()
+                        future.get().let { o -> if (commas) o.copy(products = o.products.map { it.copy(attributes = DecimalComma.plain(it.attributes)) }) else o }
                     } catch (e: ExecutionException) {
                         val cause = e.cause ?: e
                         failedChunks++

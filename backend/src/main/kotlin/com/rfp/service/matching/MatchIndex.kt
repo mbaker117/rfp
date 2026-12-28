@@ -182,6 +182,13 @@ open class MatchIndex(private val jdbc: JdbcTemplate) {
         }.groupBy { it.second }.values.mapNotNull { it.singleOrNull() }.toMap()
     }
 
+    /** The names the classes use today for properties of [asked] that were once called otherwise: a line keeps the names of the day it was read. */
+    open fun renamed(classIds: Collection<Long>, asked: Set<String>): Map<String, String> {
+        if (classIds.isEmpty() || asked.isEmpty()) return emptyMap()
+        return jdbc.query("SELECT alias, canonical_name FROM attribute_alias WHERE class_id = ANY (?) AND alias = ANY (?) ORDER BY id DESC",
+            { rs, _ -> rs.getString(1) to rs.getString(2) }, classIds.toTypedArray(), asked.toTypedArray()).toMap()
+    }
+
     /**
      * The yes-or-no properties of [asked] that products of [classId] do not have but state in other words, with those words:
      * `time_delay` is `fuse_action: time-delay` where exactly one property has that value.

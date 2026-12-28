@@ -249,8 +249,15 @@ open class MatchingEngineService(
         val defs = classIds.reversed().flatMap { attrDefRepo.findByProductClassId(it) }.associateBy { it.name }
         val stated: Map<String, Any?> = mapper.readValue(line.attributes)
         val inWords = other?.let { index.wordsIn(it, stated) }.orEmpty()
-        val attributes = stated.entries.associate { (name, value) -> inWords[name] ?: (name to value) }
-        return Requirement.of(attributes, line.extracted?.let(mapper::readTree), defs, other?.let { index.namesIn(it, attributes) }.orEmpty())
+        val today = index.renamed(classIds, stated.keys - defs.keys).filterValues { it !in stated }
+        val attributes = stated.entries.associate { (name, value) -> inWords[name] ?: (name to respelled(defs[today[name] ?: name], value)) }
+        return Requirement.of(attributes, line.extracted?.let(mapper::readTree), defs, today + other?.let { index.namesIn(it, attributes) }.orEmpty())
+    }
+
+    /** The class's spelling of a value, which may have been settled after the line was read. */
+    private fun respelled(def: AttributeDef?, value: Any?): Any? {
+        if (def == null || value !is String || def.valueAliases.isBlank() || def.valueAliases == "{}") return value
+        return mapper.readValue<Map<String, String>>(def.valueAliases).entries.firstOrNull { it.key.trim().equals(value.trim(), ignoreCase = true) }?.value ?: value
     }
 
     private fun choose(line: TenderLine, scope: Scope, stated: List<Requirement>, rules: LineRules): Outcome {

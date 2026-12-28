@@ -7,6 +7,7 @@ import com.rfp.domain.AttributeDef
 import com.rfp.dto.AttributeMeta
 import com.rfp.dto.AttributeSample
 import com.rfp.dto.AttributeUsage
+import com.rfp.dto.DuplicateGroup
 import com.rfp.dto.ValueUsage
 import com.rfp.repository.AttributeAliasRepository
 import com.rfp.repository.AttributeDefRepository
@@ -54,17 +55,20 @@ class AttributeSchemaService(
      * After an import: sync the touched classes, and look for duplicate spec names only in classes that just
      * gained definitions (a new name is when a duplicate can appear). Value spellings are checked in every touched
      * class, since any import can bring a new spelling. Classes that changed are synced again.
+     *
+     * [imported]: the products the import wrote. The names and spellings of all others are kept: another supplier's catalog
+     * must not rewrite this one's products, nor the lines of tenders read before. Null when an administrator asks for it.
      */
-    fun syncClasses(classIds: Collection<Long>, alwaysMerge: Boolean = false): SyncResult =
+    fun syncClasses(classIds: Collection<Long>, alwaysMerge: Boolean = false, imported: Set<Long>? = null): SyncResult =
         classIds.distinct().fold(SyncResult()) { acc, id ->
             // One class must not cost the others their definitions: an import touches dozens of classes, and a
             // failure here used to abandon every class after it.
             acc + try {
                 normalizeAccessorySpecs(id)
-                val synced = syncClass(id)
-                val merged = if (alwaysMerge || synced.added > 0) mergeUntilStable(id) else 0
-                val values = mergeValueSpellings(id)
-                val resynced = if (merged + values > 0) syncClass(id) else SyncResult()
+                val synced = syncClass(id, imported)
+                val merged = if (alwaysMerge || synced.added > 0) mergeUntilStable(id, imported) else 0
+                val values = mergeValueSpellings(id, imported)
+                val resynced = if (merged + values > 0) syncClass(id, imported) else SyncResult()
                 synced + resynced + SyncResult(merged = merged, values = values)
             } catch (e: Exception) {
                 log.warn("Attribute sync for class {} failed, continuing with the rest: {}", id, e.message)
@@ -73,10 +77,10 @@ class AttributeSchemaService(
         }
 
     /** The LLM can miss a group in one pass; repeat until a pass merges nothing (at most [MAX_MERGE_PASSES]). */
-    fun mergeUntilStable(classId: Long): Int {
+    fun mergeUntilStable(classId: Long, imported: Set<Long>? = null): Int {
         var total = 0
         repeat(MAX_MERGE_PASSES) {
-            val merged = mergeDuplicates(classId)
+            val merged = mergeDuplicates(classId, imported)
             if (merged == 0) return total
             total += merged
         }
@@ -89,7 +93,7 @@ class AttributeSchemaService(
      * definitions and records the aliases for [canonicalize]. The LLM proposes groups; a group is vetoed when its
      * keys disagree on any product that carries both, because then they are different specs. Returns groups merged.
      */
-    fun mergeDuplicates(classId: Long): Int {
+    fun mergeDuplicates(classId: Long, imported: Set<Long>? = null): Int {
         val aliasRepo = aliasRepo ?: return 0
         val productClass = productClassRepo.findById(classId).orElse(null) ?: return 0
         val defs = attrDefRepo.findByProductClassId(classId).filterNot { isIdentifier(it.name) }
@@ -106,7 +110,7 @@ class AttributeSchemaService(
         } catch (e: Exception) {
             log.warn("Duplicate spec detection for class '{}' failed: {}", productClass.name, e.message)
             return 0
-        }
+        }.mapNotNull { keepEstablished(it, established(working, imported)) }
 
         val defsByName = defs.associateBy { it.name }
         // Grows as aliases are saved: two groups in one pass can name the same alias, and a second insert of it
@@ -166,7 +170,7 @@ class AttributeSchemaService(
      * and follows chains to a final value. Specs with more than [MAX_SPELLING_VALUES] values (frames, ratios) are
      * codes rather than words and are skipped. Returns the number of values mapped.
      */
-    fun mergeValueSpellings(classId: Long): Int {
+    fun mergeValueSpellings(classId: Long, imported: Set<Long>? = null): Int {
         val productClass = productClassRepo.findById(classId).orElse(null) ?: return 0
         val defs = attrDefRepo.findByProductClassId(classId)
             .filter { it.datatype in setOf("text", "enum") && !isIdentifier(it.name) }
@@ -191,9 +195,10 @@ class AttributeSchemaService(
         val defsByName = defs.associateBy { it.name }
         val changed = mutableSetOf<Long>()
         var mapped = 0
+        val established = established(working, imported)
         proposed.forEach { (key, raw) ->
             val def = defsByName[key] ?: return@forEach
-            val map = resolveSpellings(raw)
+            val map = keepSpellings(resolveSpellings(raw), spellings(established, key))
             if (map.isEmpty()) return@forEach
             val lookup = map.mapKeys { it.key.lowercase() }
             working.forEach { (id, a) ->
@@ -210,6 +215,29 @@ class AttributeSchemaService(
             })
         }
         return mapped
+    }
+
+    /** The products an import did not write. */
+    private fun established(working: Map<Long, Map<String, Any?>>, imported: Set<Long>?): Collection<Map<String, Any?>> =
+        if (imported == null) emptyList() else working.filterKeys { it !in imported }.values
+
+    /** A group turned round so that the name products already use stays, and without other names in use; null when nothing is left to merge. */
+    private fun keepEstablished(g: DuplicateGroup, established: Collection<Map<String, Any?>>): DuplicateGroup? {
+        val names = listOf(g.canonical) + g.aliases
+        val used = names.associateWith { n -> established.count { it[n] != null } }.filterValues { it > 0 }
+        if (used.isEmpty()) return g
+        val canonical = g.canonical.takeIf { it in used } ?: used.maxByOrNull { it.value }!!.key
+        val aliases = names.filter { it !in used }
+        return if (aliases.isEmpty()) null else g.copy(canonical = canonical, aliases = aliases, valueMap = keepSpellings(g.valueMap, spellings(established, canonical)))
+    }
+
+    private fun spellings(products: Collection<Map<String, Any?>>, name: String): Set<String> = products.mapNotNull { it[name]?.toString()?.trim()?.lowercase() }.toSet()
+
+    /** [map] (variant to spelling) without changing a spelling in [used]: the new one is mapped to it instead. */
+    private fun keepSpellings(map: Map<String, String>, used: Set<String>): Map<String, String> {
+        val (old, new) = map.entries.partition { it.key.trim().lowercase() in used }
+        val turned = old.filter { it.value.trim().lowercase() !in used }.groupBy({ it.value }, { it.key }).mapValues { it.value.first() }
+        return new.associate { it.key to (turned[it.value] ?: it.value) } + turned
     }
 
     /**
@@ -297,13 +325,17 @@ class AttributeSchemaService(
     private fun readStringMap(json: String): Map<String, String> =
         runCatching { mapper.readValue<Map<String, String>>(json) }.getOrDefault(emptyMap())
 
-    fun syncClass(classId: Long): SyncResult {
+    fun syncClass(classId: Long, imported: Set<Long>? = null): SyncResult {
         val productClass = productClassRepo.findById(classId).orElse(null) ?: return SyncResult()
         val products = productRepo.findByProductClassId(classId)
         val values = mutableMapOf<String, MutableList<Any>>()
+        val before = mutableMapOf<String, MutableList<Any>>()
         products.forEach { p ->
             val attrs: Map<String, Any?> = runCatching { mapper.readValue<Map<String, Any?>>(p.attributes) }.getOrDefault(emptyMap())
-            attrs.forEach { (k, v) -> if (v != null && v.toString().isNotBlank()) values.getOrPut(k) { mutableListOf() }.add(v) }
+            attrs.forEach { (k, v) -> if (v != null && v.toString().isNotBlank()) {
+                values.getOrPut(k) { mutableListOf() }.add(v)
+                if (imported != null && p.id !in imported) before.getOrPut(k) { mutableListOf() }.add(v)
+            } }
         }
         val minCount = max(1, ceil(products.size * MIN_SHARE).toInt())
         val defs = attrDefRepo.findByProductClassId(classId)
@@ -313,7 +345,8 @@ class AttributeSchemaService(
 
         var fixed = 0
         defs.filterNot { isIdentifier(it.name) }.forEach { def ->
-            val seen = values[def.name]
+            // How a property is compared is settled by the products that had it first.
+            val seen = before[def.name] ?: values[def.name]
             // Without product data the datatype can't be checked, but a numeric unit still follows the key suffix.
             val datatype = seen?.let { inferDatatype(it, def.datatype) } ?: def.datatype
             val unit = if (datatype == "numeric") unitFromKey(def.name) ?: def.canonicalUnit else null

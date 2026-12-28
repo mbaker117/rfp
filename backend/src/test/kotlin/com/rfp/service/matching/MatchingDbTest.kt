@@ -1167,4 +1167,16 @@ class MatchingDbTest(
         assertThat(match("mounting" to "DIN rail", "poles" to 3).product?.id).isEqualTo(both.id)
         assertThat(match("mounting" to "rail", "poles" to 3).status).isNotEqualTo("matched")
     }
+
+    @Test
+    fun `a line read before a property or a value got its present name is still understood`() {
+        defs.save(defs.findByProductClassId(mccb.id).single { it.name == "mounting" }.copy(valueAliases = """{"DIN":"DIN Rail"}"""))
+        jdbc.update("INSERT INTO attribute_alias (tenant_id, class_id, alias, canonical_name) SELECT tenant_id, id, 'thermal_rating', 'insulation_class' FROM product_class WHERE id = ?", mccb.id)
+        val h = product("h", "insulation_class" to "H", "mounting" to "DIN Rail", "poles" to 3)
+
+        val r = match("thermal_rating" to "F", "mounting" to "din", "poles" to 3)
+
+        assertThat(r.product?.id to r.status).isEqualTo(h.id to "matched")
+        assertThat(r.verdict("insulation_class")).isEqualTo("COMPLIANT")
+    }
 }

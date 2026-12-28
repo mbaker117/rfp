@@ -59,8 +59,8 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
 
     /** Whether any product these suppliers offer is of make [brand], in whatever class. */
     open fun carries(scope: Scope, brand: String): Boolean = jdbc.queryForObject(
-        "SELECT EXISTS (SELECT 1 FROM product p JOIN product_index i ON i.product_id = p.id WHERE p.tenant_id = ? AND p.supplier_id = ANY (?) AND $OFFERED AND $SAME_MAKE)",
-        Boolean::class.java, scope.tenantId, scope.supplierIds.toTypedArray(), brand, brand, brand,
+        "SELECT EXISTS (SELECT 1 FROM product p JOIN product_index i ON i.product_id = p.id WHERE p.tenant_id = ? AND p.supplier_id = ANY (?) AND $OFFERED AND ($SAME_MAKE OR i.brand IS NULL AND $OWN_MAKE))",
+        Boolean::class.java, scope.tenantId, scope.supplierIds.toTypedArray(), brand, brand, brand, brand, brand, brand,
     ) ?: false
 
     /** Values are always parameters; only the shape of the comparison is text, and it comes from this function. */
@@ -69,7 +69,10 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
             args.addAll(values)
             return "CASE WHEN $unknown THEN 'U' WHEN $satisfied THEN 'C' ELSE 'D' END"
         }
-        if (r.op == Requirement.BRAND) return case("i.brand IS NULL", SAME_MAKE, r.value.txt, r.value.txt, r.value.txt)
+        if (r.op == Requirement.BRAND) {
+            repeat(6) { args += r.value.txt }
+            return "CASE WHEN i.brand IS NULL THEN CASE WHEN $OWN_MAKE THEN 'C' ELSE 'U' END WHEN $SAME_MAKE THEN 'C' ELSE 'D' END"
+        }
         if (r.op == "superset") return case("$v.txt IS NULL",
             "string_to_array(regexp_replace($v.txt, '\\s*[,;&]\\s*', ';', 'g'), ';') @> string_to_array(?, ';')", r.value.txt.replace(Regex("""\s*[,;&]\s*"""), ";"))
         val num = r.value.num
@@ -146,6 +149,11 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
         const val OFFERED = "NOT p.is_stale AND p.lifecycle = 'active' AND p.sellable IS DISTINCT FROM FALSE"
         /** "Schneider" and "Schneider Electric" are one make; "ABB" and "ABBA" are not. */
         private const val SAME_MAKE = "(i.brand = ? OR starts_with(i.brand, ? || ' ') OR starts_with(?, i.brand || ' '))"
+        /**
+         * A maker's own list does not repeat its name on every product, so a product that states no make is of the make asked for
+         * when its supplier has that name. It never tells that it is of another: a dealer's list may just leave the make out.
+         */
+        private const val OWN_MAKE = "EXISTS (SELECT 1 FROM supplier s CROSS JOIN LATERAL (SELECT lower(btrim(regexp_replace(s.name, '\\s+', ' ', 'g'))) AS name) n WHERE s.id = p.supplier_id AND (n.name = ? OR starts_with(n.name, ? || ' ') OR starts_with(?, n.name || ' ')))"
         private const val TOLERANCE = 1e-4
         /** 1-1/8 in printed as 28.6 mm. The next size of anything is further away. */
         private const val ROUNDING = 0.002

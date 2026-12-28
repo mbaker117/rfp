@@ -110,7 +110,11 @@ class LineRules internal constructor(private val rules: List<RuleEngine.Loaded>,
     fun ofMake(pool: List<Candidate>, makes: List<String>): List<Candidate> {
         val facts = facts(pool.map { it.productId }, emptyList())
         val make = Condition.Leaf("brand", "in", makes.mapNotNull { IndexValue.of("brand", it) })
-        return pool.filter { make.test(facts.getValue(it.productId)) == true }
+        return pool.filter { c ->
+            val own = facts.getValue(c.productId)
+            // The supplier's name stands in where a product states no make, as in HardFilter.
+            make.test(if (own.of("brand") != null) own else Facts { field -> own.of(if (field == "brand") "supplier" else field) }) == true
+        }
     }
 
     /** Products a rule prefers, best first; they lead among products that are equally compliant, and nowhere else. */

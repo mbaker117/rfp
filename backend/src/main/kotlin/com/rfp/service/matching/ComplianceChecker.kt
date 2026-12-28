@@ -49,7 +49,7 @@ data class ComplianceVerdict(
 
     companion object {
         /** Raise it when the same line and product could get another verdict. */
-        const val ENGINE = "m4-1.13"
+        const val ENGINE = "m4-1.14"
 
         /**
          * Fail-safe (§6.5). One known shortfall makes the line a deviation, a safety matter or not: the spec names only
@@ -93,6 +93,7 @@ open class ComplianceChecker(
         val offered = index.values(products.map { it.id })
         val sources = provenance(products.map { it.id })
         val checked = lastChecked(products.map { it.id })
+        val suppliers = if (compared.any { it.op == Requirement.BRAND }) supplierNames(products.map { it.id }) else emptyMap()
         return products.associate { p ->
             val stored = mapper.readTree(p.attributes)
             val identity = numbers.map { identity(MPN, it.stated.toString(), p.mpn) } +
@@ -110,7 +111,8 @@ open class ComplianceChecker(
                 // The catalog's own spelling, unless what was compared is a correction of it.
                 val own = stored[r.name]?.takeIf { it.isValueNode && !it.isNull }?.asText()?.takeIf { IndexValue.of(r.name, it)?.txt == txt }
                 val answer = answers[p.id]?.answers?.get(i) ?: Answer.UNVERIFIABLE
-                val value = own ?: txt
+                // Confirmed without a make of its own: the supplier is the maker, see HardFilter.
+                val value = (if (r.op == Requirement.BRAND && txt == null) suppliers[p.id]?.takeIf { answer == Answer.COMPLIANT } else own) ?: txt
                 AttributeResult(r.name, r.text, value?.let { r.withUnit(it) }, answer, cause(r, answer, value),
                     value?.let { sources[p.id]?.let { it[r.name] ?: it[StandIn.of(r.name)] } ?: if (p.source == "scrape") "scrape" else "llm_parse" }, r.safety, r.informational)
             }
@@ -147,6 +149,9 @@ open class ComplianceChecker(
     /** By query, not through `product.supplier`, which is not loaded everywhere this runs. */
     private fun lastChecked(ids: List<Long>): Map<Long, Instant?> =
         jdbc.query("SELECT p.id, s.catalog_as_of FROM product p JOIN supplier s ON s.id = p.supplier_id WHERE p.id = ANY (?)", { rs, _ -> rs.getLong(1) to rs.getTimestamp(2)?.toInstant() }, ids.toTypedArray()).toMap()
+
+    private fun supplierNames(ids: List<Long>): Map<Long, String> =
+        jdbc.query("SELECT p.id, s.name FROM product p JOIN supplier s ON s.id = p.supplier_id WHERE p.id = ANY (?)", { rs, _ -> rs.getLong(1) to rs.getString(2) }, ids.toTypedArray()).toMap()
 
     private fun provenance(ids: List<Long>): Map<Long, Map<String, String>> {
         val out = mutableMapOf<Long, MutableMap<String, String>>()

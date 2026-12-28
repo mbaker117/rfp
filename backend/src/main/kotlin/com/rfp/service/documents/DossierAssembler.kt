@@ -6,6 +6,7 @@ import com.rfp.domain.*
 import com.rfp.repository.*
 import com.rfp.service.MatchingEngineService
 import com.rfp.service.catalog.CatalogAge
+import com.rfp.service.catalog.Make
 import com.rfp.service.matching.StandIn
 import com.rfp.service.matching.Answer
 import com.rfp.service.matching.AttributeResult
@@ -138,7 +139,7 @@ open class DossierAssembler(
 
     private fun make(p: Product): String {
         val specs = mapper.readTree(p.attributes)
-        return listOf("brand", "manufacturer").firstNotNullOfOrNull { specs[it]?.takeIf { v -> v.isTextual }?.asText()?.takeIf(String::isNotBlank) } ?: p.supplier.name
+        return listOf("brand", "manufacturer").firstNotNullOfOrNull { specs[it]?.takeIf { v -> v.isTextual }?.asText()?.takeIf { it.isNotBlank() && !Make.isSeries(it, p.mpn, p.name) } } ?: p.supplier.name
     }
 
     private fun place(anchor: JsonNode, file: SourcePlace) = file.copy(

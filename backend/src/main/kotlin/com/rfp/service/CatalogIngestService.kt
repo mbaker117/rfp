@@ -12,6 +12,7 @@ import com.rfp.service.catalog.ClassMatcher
 import com.rfp.service.catalog.DocumentStore
 import com.rfp.service.catalog.EditionProduct
 import com.rfp.service.catalog.DecimalComma
+import com.rfp.service.catalog.Make
 import com.rfp.service.catalog.ProductFinder
 import com.rfp.service.catalog.Stated
 import org.springframework.beans.factory.annotation.Value
@@ -204,7 +205,9 @@ open class CatalogIngestService(
                 for ((i, future) in futures) {
                     val label = "Chunk ${i + 1}/${toProcess.size}"
                     val outcome = try {
-                        future.get().let { o -> if (commas) o.copy(products = o.products.map { it.copy(attributes = DecimalComma.plain(it.attributes)) }) else o }
+                        future.get().let { o -> o.copy(products = o.products.map { p ->
+                            p.copy(attributes = Make.corrected(if (commas) DecimalComma.plain(p.attributes) else p.attributes, p.mpn, p.name))
+                        }) }
                     } catch (e: ExecutionException) {
                         val cause = e.cause ?: e
                         failedChunks++

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.rfp.service.OrderedSpecScales
 import com.rfp.service.SpecNumbers
+import com.rfp.service.catalog.Make
 import com.rfp.service.catalog.ValueNormalizer
 import com.rfp.service.tender.Grounding
 import com.rfp.service.tender.LineValidator
@@ -232,6 +233,8 @@ open class MatchIndex(private val jdbc: JdbcTemplate) {
         jdbc.batchUpdate("INSERT INTO product_index (product_id, tenant_id, source_hash, brand, search_text, family_key) VALUES (?,?,?,?,?,?)", products.map { p ->
             val own = p.attributes.properties().filter { it.value.isValueNode }.associate { it.key to it.value }
             val merged = (own.mapNotNull { (name, node) -> IndexValue.of(name, if (node.isBoolean) node.asBoolean() else node.asText())?.let { name to it } }.toMap() + published[p.id].orEmpty()).let { it + StandIn.powers(it) }
+                // Products stored before imports knew the difference.
+                .let { if (Make.isSeries(it[Requirement.BRAND]?.txt, p.mpn, p.name)) it - Requirement.BRAND else it }
             merged.forEach { (name, v) -> values += 
                 (if (v.num == null) VoltageRatings.of(name, v.txt) else null).let { r -> arrayOf(p.id, name, v.num, v.numHi, v.txt, v.key, r?.ac?.toTypedArray(), r?.dc?.toTypedArray()) } }
             val brand = merged["brand"]?.txt
@@ -243,7 +246,7 @@ open class MatchIndex(private val jdbc: JdbcTemplate) {
 
     companion object {
         /** Bump the number when the way values are read changes, so that every product is rebuilt. */
-        private const val HASH = """md5('8' || p.name || coalesce(p.mpn, '') || coalesce(p.class_id, 0) || p.attributes::text ||
+        private const val HASH = """md5('9' || p.name || coalesce(p.mpn, '') || coalesce(p.class_id, 0) || p.attributes::text ||
             coalesce((SELECT max(x.updated_at)::text || count(*) FROM product_attribute x WHERE x.product_id = p.id), ''))"""
         private const val BATCH = 500
         private val PASSED = setOf("gte", "lte", "gt", "lt")

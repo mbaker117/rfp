@@ -565,21 +565,29 @@ class LlmService(
         """.trimIndent()
         val user = "Class: $className\nSamples:\n${sampleProducts.joinToString("\n")}"
         val json = parseJson(judge(system, user, "define_class"))
-        val attrDefs = json["attributeDefs"] ?: throw LlmException("LLM response missing 'attributeDefs' key")
+        fun com.fasterxml.jackson.databind.JsonNode.text(key: String): String? = this[key]?.takeIf { it.isValueNode && !it.isNull }?.asText()?.trim()?.takeIf { it.isNotEmpty() }
+        // The database takes only the words asked for, and one other word must not cost the whole import. What a definition
+        // gets wrong here, the sync after the import puts right from the values.
         return ClassDefinition(
-            className = json["className"]?.asText() ?: throw LlmException("LLM response missing 'className' key"),
-            attributeDefs = attrDefs.map { d ->
+            className = json.text("className") ?: className,
+            attributeDefs = json["attributeDefs"]?.toList().orEmpty().mapNotNull { d ->
+                val name = d.text("name") ?: return@mapNotNull null
+                val datatype = DATATYPES[d.text("datatype")?.lowercase()] ?: "text"
                 AttributeDefDto(
-                    name = d["name"].asText(),
-                    label = d["label"].asText(),
-                    datatype = d["datatype"].asText(),
-                    matchOp = d["matchOp"].asText(),
-                    canonicalUnit = d["canonicalUnit"]?.takeIf { !it.isNull }?.asText(),
-                    allowedValues = d["allowedValues"]?.map { it.asText() } ?: emptyList()
+                    name = name,
+                    label = d.text("label") ?: name.replace('_', ' ').replaceFirstChar(Char::uppercase),
+                    datatype = datatype,
+                    matchOp = d.text("matchOp")?.lowercase()?.takeIf { it in MATCH_OPS && (it == "eq" || datatype == "numeric" || OrderedSpecScales.isOrdered(name)) } ?: "eq",
+                    canonicalUnit = d.text("canonicalUnit"),
+                    allowedValues = d["allowedValues"]?.filter { it.isValueNode && !it.isNull }?.map { it.asText() }.orEmpty()
                 )
-            }
+            }.distinctBy { it.name }
         )
     }
+
+    private val MATCH_OPS = setOf("eq", "gte", "lte")
+    private val DATATYPES = listOf("numeric", "text", "bool", "enum").associateWith { it } +
+        listOf("number", "integer", "int", "float", "double", "decimal").associateWith { "numeric" } + listOf("string" to "text", "boolean" to "bool", "list" to "enum")
 
     // Task 2c: labels and match rules for specs that products of a class carry but the class does not define yet.
     // Datatype and unit are decided in code from the stored values and key suffix (AttributeSchemaService).

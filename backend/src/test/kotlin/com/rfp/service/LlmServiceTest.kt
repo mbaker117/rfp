@@ -267,6 +267,26 @@ class LlmServiceTest {
     }
 
     @Test
+    fun `a new class is defined whatever words the model uses`() {
+        val llmClient = mockk<LlmClient>(relaxed = true)
+        val service = LlmService(llmClient)
+        every { llmClient.callDetailed(any(), any()) } returns LlmResponse(truncated = false, text = """
+            {"attributeDefs":[
+              {"name":"power_kw","label":"Power","datatype":"number","matchOp":"GTE","canonicalUnit":"kW"},
+              {"name":"poles","datatype":"Integer","matchOp":"exact","allowedValues":[2,null,4]},
+              {"name":"duty","label":null,"datatype":"category","matchOp":"gte","canonicalUnit":null},
+              {"name":"brake","datatype":"boolean"}, {"label":"no name"}, {"name":"poles","datatype":"text","matchOp":"eq"}, "and a word"
+            ]}
+        """.trimIndent())
+
+        val result = service.defineClass("IEC Motor", listOf("x"))
+
+        assertThat(result.className).isEqualTo("IEC Motor")
+        assertThat(result.attributeDefs.map { listOf(it.name, it.label, it.datatype, it.matchOp) }).containsExactly(
+            listOf("power_kw", "Power", "numeric", "gte"), listOf("poles", "Poles", "numeric", "eq"), listOf("duty", "Duty", "text", "eq"), listOf("brake", "Brake", "bool", "eq"))
+    }
+
+    @Test
     fun `estimateAcceptance parses probability and reasoning`() {
         // The cache key now names the model that would answer (§8.2), so modelId() is read before the call.
         val llmClient = mockk<LlmClient>(relaxed = true)

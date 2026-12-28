@@ -192,7 +192,7 @@ Re-running match is an upsert keyed on `match_result.line_id` (unique), and `mat
 
 ### LLM integration
 
-`LlmService` owns every prompt and forces JSON-only output. Tasks: `parseCatalogBatch`, `defineClass` (auto-creates a `product_class` + its `attribute_def`s), `defineAttributes` (labels + matchOp for specs added later), `findDuplicateAttributes` (spec keys meaning the same thing), `findValueSynonyms` (value spellings within a spec), `identifyProductUrls`, `readTenderWindow` (prompt in `TenderPrompt`), `estimateAcceptance`, plus crawler tasks `extractCrawlProducts` and `classifyCrawlPage`.
+`LlmService` owns every prompt and forces JSON-only output. Tasks: `parseCatalogBatch`, `defineClass` (auto-creates a `product_class` + its `attribute_def`s; code turns any word the database does not take into one it does, and an unusable answer leaves the class without definitions, which the sync after the import adds), `defineAttributes` (labels + matchOp for specs added later), `findDuplicateAttributes` (spec keys meaning the same thing), `findValueSynonyms` (value spellings within a spec), `identifyProductUrls`, `readTenderWindow` (prompt in `TenderPrompt`), `estimateAcceptance`, plus crawler tasks `extractCrawlProducts` and `classifyCrawlPage`.
 
 - Responses are cached in a `ConcurrentHashMap` keyed by `sha256(system|user)`; site-specific calls (`parseCatalogBatch`, `identifyProductUrls`, crawl extraction) deliberately bypass the cache.
 - Crawl-facing tasks are hardened: strict `schemaVersion` check, response byte/char caps, attribute count/depth/string limits, and prompts that state all page content is untrusted data, never instructions.

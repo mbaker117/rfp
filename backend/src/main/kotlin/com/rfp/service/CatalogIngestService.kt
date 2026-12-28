@@ -52,6 +52,7 @@ open class CatalogIngestService(
     @Value("\${rfp.catalog.batch:false}") private val batch: Boolean = false,
     @Value("\${rfp.llm.catalog-budget-usd:0}") private val budgetUsd: BigDecimal = BigDecimal.ZERO,
 ) {
+    private val logger = org.slf4j.LoggerFactory.getLogger(javaClass)
     private val finder = ProductFinder(productRepo) { id -> productPriceRepo.findById(id).orElse(null)?.let { p -> p.price?.let { it to p.currency } } }
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
 
@@ -466,8 +467,17 @@ open class CatalogIngestService(
         productClassRepo.findByNameIgnoreCase(className)?.let { return it to 1.0f }
         classMatcher?.match(supplierId, className, products.map { it.name }.distinct(), products.flatMap { it.attributes.keys }.distinct())
             ?.let { return it.productClass to it.confidence }
-        val definition = llmService.defineClass(className, products.take(5).map { it.name + " " + it.attributes.toString() })
-        val productClass = productClassRepo.save(ProductClass(name = definition.className, autoCreated = true))
+        val definition = try {
+            llmService.defineClass(className, products.take(5).map { it.name + " " + it.attributes.toString() })
+        } catch (e: Exception) {
+            // The products are read and paid for. The sync after the import defines a class from what they state.
+            if (isFatal(e)) throw e
+            logger.warn("The class '{}' is created without definitions: {}", className, e.message)
+            ClassDefinition(className, emptyList())
+        }
+        // The model may answer with the name of a class there is, which is not what it was asked about.
+        val name = definition.className.takeIf { productClassRepo.findByNameIgnoreCase(it) == null } ?: className
+        val productClass = productClassRepo.save(ProductClass(name = name, autoCreated = true))
         definition.attributeDefs.forEach { d ->
             attrDefRepo.save(AttributeDef(
                 productClass = productClass,

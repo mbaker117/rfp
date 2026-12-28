@@ -408,7 +408,7 @@ class LlmService(
             ALREADY EXTRACTED
             Products with these identifiers were already extracted from this same text in an earlier call:
             ${alreadyExtracted.joinToString(", ")}
-            Do not repeat them. Extract every remaining product in the text, in document order.
+            Do not repeat them; a row with a listed identifier but another rating or price is another product. Extract every remaining product in the text, in document order.
             Respond with the JSON object only, starting with {"products".
         """.trimIndent()
         val classHint = if (knownClasses.isEmpty()) "No existing classes yet."

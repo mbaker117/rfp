@@ -12,6 +12,7 @@ import com.rfp.service.catalog.ClassMatcher
 import com.rfp.service.catalog.DocumentStore
 import com.rfp.service.catalog.EditionProduct
 import com.rfp.service.catalog.ProductFinder
+import com.rfp.service.catalog.Stated
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.scheduling.annotation.Async
@@ -50,7 +51,7 @@ open class CatalogIngestService(
     @Value("\${rfp.catalog.batch:false}") private val batch: Boolean = false,
     @Value("\${rfp.llm.catalog-budget-usd:0}") private val budgetUsd: BigDecimal = BigDecimal.ZERO,
 ) {
-    private val finder = ProductFinder(productRepo)
+    private val finder = ProductFinder(productRepo) { id -> productPriceRepo.findById(id).orElse(null)?.let { p -> p.price?.let { it to p.currency } } }
     private val mapper = ObjectMapper().apply { findAndRegisterModules() }
 
     @Async("taskExecutor")
@@ -181,6 +182,7 @@ open class CatalogIngestService(
         val seenIds = mutableSetOf<Long>()
         val touchedClassIds = mutableSetOf<Long>()
         val createdIds = mutableSetOf<Long>()
+        val said = mutableMapOf<Long, Stated>()
         val pagesByProduct = linkedMapOf<Long, IntRange>()
         var failedChunks = 0
         var incompleteChunks = 0
@@ -218,9 +220,9 @@ open class CatalogIngestService(
                     if (edition != null) {
                         outcome.products.forEach { p ->
                             val (productClass, confidence, specs) = understand(p, outcome.products, supplier.id)
-                            edition += EditionProduct(findExisting(p, supplier.id), productClass, confidence, p.name, p.mpn, specs, p.price, p.currency, toProcess[i].pages.takeIf { pdf != null })
+                            edition += EditionProduct(findExisting(p, specs, supplier.id, said), productClass, confidence, p.name, p.mpn, specs, p.price, p.currency, toProcess[i].pages.takeIf { pdf != null })
                         }
-                    } else saveProducts(outcome.products, supplier, source, seenIds, touchedClassIds, createdIds).forEach { pagesByProduct.putIfAbsent(it, toProcess[i].pages) }
+                    } else saveProducts(outcome.products, supplier, source, seenIds, said, touchedClassIds, createdIds).forEach { pagesByProduct.putIfAbsent(it, toProcess[i].pages) }
                     log("$label: ${outcome.products.size} product(s)" + when {
                         outcome.fromCache -> " (from cache)"
                         outcome.stillTruncated -> " (WARNING: some rows may be missing, the answer was still cut off after ${outcome.calls} calls)"
@@ -340,12 +342,12 @@ open class CatalogIngestService(
      */
     private fun extractCompletely(text: String, knownClasses: List<ClassSchema>): ChunkOutcome {
         val products = mutableListOf<ParsedProduct>()
-        val seen = linkedSetOf<String>()
+        val seen = linkedMapOf<String, MutableList<Stated>>()
         var calls = 0
         var truncated: Boolean
         do {
             val result = try {
-                llmService.parseCatalogChunk(text, knownClasses, seen.toList())
+                llmService.parseCatalogChunk(text, knownClasses, seen.keys.toList())
             } catch (e: LlmException) {
                 // A failed continuation must not throw away what the earlier calls extracted:
                 // keep it and flag the chunk as incomplete. The first call, and fatal errors, still fail the chunk.
@@ -353,7 +355,12 @@ open class CatalogIngestService(
                 return ChunkOutcome(products, calls + 1, stillTruncated = true)
             }
             calls++
-            val fresh = result.products.filter { seen.add(identity(it)) }
+            // A maker prints one type designation beside several ratings, and each of them is a product.
+            val fresh = result.products.filter { p ->
+                val entry = stated(p, p.attributes)
+                val same = seen.getOrPut(identity(p)) { mutableListOf() }
+                same.all(entry::differsFrom).also { if (it) same += entry }
+            }
             products += fresh
             truncated = result.truncated
         } while (truncated && fresh.isNotEmpty() && calls < MAX_CALLS_PER_CHUNK)
@@ -375,7 +382,13 @@ open class CatalogIngestService(
     private fun isFatal(e: Throwable): Boolean =
         e is LlmException && e.message?.let { FATAL_LLM_ERROR.containsMatchIn(it) } == true
 
-    private fun findExisting(p: ParsedProduct, supplierId: Long): Product? = finder.find(supplierId, p.attributes["item_no"]?.toString(), p.mpn, p.name)
+    private fun stated(p: ParsedProduct, specs: Map<String, Any>) = Stated(p.attributes["item_no"]?.toString(), p.mpn, p.name, specs, p.price, p.currency)
+
+    /** The stored product [p] is an entry of. [said]: what this document has said about stored products so far. */
+    private fun findExisting(p: ParsedProduct, specs: Map<String, Any>, supplierId: Long, said: MutableMap<Long, Stated>): Product? {
+        val entry = stated(p, specs)
+        return finder.find(supplierId, entry, said)?.also { said[it.id] = entry }
+    }
 
     /** The class and the specs of an extracted product, in the catalog's own names and units. */
     private fun understand(p: ParsedProduct, all: List<ParsedProduct>, supplierId: Long): Triple<ProductClass, Float?, Map<String, Any>> {
@@ -386,7 +399,7 @@ open class CatalogIngestService(
 
     private fun saveProducts(
         parsed: List<ParsedProduct>, supplier: Supplier, source: String,
-        seenIds: MutableSet<Long>, touchedClassIds: MutableSet<Long> = mutableSetOf(),
+        seenIds: MutableSet<Long>, said: MutableMap<Long, Stated>, touchedClassIds: MutableSet<Long> = mutableSetOf(),
         createdIds: MutableSet<Long> = mutableSetOf()
     ): List<Long> =
         parsed.map { p ->
@@ -394,7 +407,7 @@ open class CatalogIngestService(
             touchedClassIds += productClass.id
             val attrsJson = mapper.writeValueAsString(normalizedAttrs)
 
-            val existing = findExisting(p, supplier.id)
+            val existing = findExisting(p, normalizedAttrs, supplier.id, said)
 
             val product = if (existing != null) {
                 seenIds.add(existing.id)
@@ -420,6 +433,7 @@ open class CatalogIngestService(
                 ))
                 seenIds.add(saved.id)
                 createdIds.add(saved.id)
+                said[saved.id] = stated(p, normalizedAttrs)
                 saved
             }
 

@@ -6,6 +6,7 @@ import com.rfp.domain.*
 import com.rfp.repository.*
 import com.rfp.service.MatchingEngineService
 import com.rfp.service.catalog.CatalogAge
+import com.rfp.service.matching.StandIn
 import com.rfp.service.matching.Answer
 import com.rfp.service.matching.AttributeResult
 import com.rfp.service.matching.ComplianceVerdict
@@ -161,7 +162,7 @@ open class DossierAssembler(
                 r.offered == null -> null
                 // The product's own number, name and make are on the page its other values were read from.
                 r.attr in IDENTITY -> own[r.attr]?.let(::source) ?: own.values.firstNotNullOfOrNull { a -> source(a)?.takeIf { it.place != null } }
-                else -> own[r.attr]?.let(::source)
+                else -> (own[r.attr] ?: StandIn.of(r.attr)?.let(own::get))?.let(::source)
             }
             return DossierResult(r.attr, label(r.attr, product), signs(r.required), r.offered, r.verdict, r.cause, r.safetyCritical, r.informational, source)
         }

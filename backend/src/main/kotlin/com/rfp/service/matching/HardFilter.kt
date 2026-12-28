@@ -77,14 +77,20 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
         r.kind?.let { return kind(v, r.value.key, it, args) }
         if (num == null) return case("$v.txt IS NULL",
             "$v.match_key = ? OR ? = ANY (regexp_split_to_array($v.match_key, '\\s*;\\s*'))", r.value.key, r.value.key)
-        // Unit conversion leaves rounding behind: 4 in is 101.6 mm however many decimals either side kept.
-        val slack = maxOf(Math.abs(num) * when (r.op) { Requirement.NEAR -> NEARBY; Requirement.FITS -> ROUNDING; else -> TOLERANCE }, 1e-9)
+        // Unit conversion leaves rounding behind: 4 in is 101.6 mm however many decimals either side kept, and 4.1 kW is sold as 5.5 HP.
+        val slack = maxOf(Math.abs(num) * when (r.op) { Requirement.NEAR -> NEARBY; Requirement.FITS -> ROUNDING; else -> if (StandIn.isPower(r.name)) ROUNDING else TOLERANCE }, 1e-9)
+        // A product that gives only the speed of its field answers by that. First, because the arguments follow the text.
+        val field = r.fieldSpeed?.let {
+            args.addAll(listOf(num * SLOWEST, num * SLOWER, it))
+            "CASE WHEN $v.txt IS NULL THEN coalesce((SELECT CASE WHEN f.num IS NULL THEN 'U' WHEN ${SLIPS.format("f.num")} THEN 'C' ELSE 'D' END FROM product_index_value f WHERE f.product_id = p.id AND f.name = ?), 'U')"
+        }
         val several = severalVoltages(v, r, num, slack, args)
         val unknown = "$v.num IS NULL"
         // 24 V DC is not 24 V AC. A product that states neither is taken at its number.
         val current = r.otherCurrent?.let { " AND ($v.txt ~ '$it$') IS NOT TRUE" }.orEmpty()
         fun number(unknown: String, satisfied: String, vararg values: Any) = case(unknown, satisfied, *values).replaceFirst("CASE ", "CASE $several")
-        return when (r.op) {
+        val own = when (r.op) {
+            Requirement.SLIP -> number(unknown, SLIPS.format("$v.num"), num * SLOWEST, num * SLOWER)
             // Equal is equal; any other number may be better or worse, and calling it wrong would claim to know.
             Requirement.UNDEFINED -> number("$unknown OR abs($v.num - ?) > ?", "TRUE$current", num, slack)
             "gte" -> number(unknown, "coalesce($v.num_hi, $v.num) >= ?$current", num - slack)
@@ -95,6 +101,7 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
             // "00" has no number, and is still known not to be 0.
             else -> number("$unknown AND ($v.txt ~ '^00+$') IS NOT TRUE", "$v.num <= ? AND coalesce($v.num_hi, $v.num) >= ?$current", num + slack, (r.value.numHi ?: num) - slack)
         }
+        return if (field == null) own else "$field ELSE $own END"
     }
 
     /**
@@ -148,6 +155,10 @@ open class HardFilter(private val jdbc: JdbcTemplate) {
          * The common ratios of a speed reducer lie at least 15% apart.
          */
         private const val NEARBY = 0.05
+        /** A loaded motor turns at more than nine tenths of its field's speed. 900 rpm under a field of 1,000 is left out: it is the field of another motor. */
+        private const val SLIPS = "%1\$s >= ? AND %1\$s < ?"
+        private const val SLOWEST = 0.998
+        private const val SLOWER = 1 / 0.9
         /** Words that make a longer name another thing, a second one, or only something like the first. */
         private const val CHANGES_KIND = "\\m(and|or|on|except|not|without|start|run|kit|cable|holder|bracket|cover|adapter|set|spare|ready|compatible|clad|plated|coated|lined|look|style|effect|like|imitation|free|less|replacement|retrofit|equivalent)\\M"
         private val ANSWERS = mapOf("C" to Answer.COMPLIANT, "D" to Answer.DEVIATION, "U" to Answer.UNVERIFIABLE)

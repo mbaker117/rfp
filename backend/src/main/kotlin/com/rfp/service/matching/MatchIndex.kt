@@ -148,7 +148,7 @@ open class MatchIndex(private val jdbc: JdbcTemplate) {
             val got = want.coerceIn(rs.getDouble(3), maxOf(rs.getDouble(3), rs.getDouble(4)))
             far.merge(rs.getLong(1), Math.abs(Math.log(got / want)), Double::plus)
         }, ids.toTypedArray(), asked.keys.toTypedArray())
-        return far.mapValues { (_, f) -> if (f < 0.002) 0 else Math.ceil(f / 0.2).toInt() }
+        return far.mapValues { (_, f) -> if (f < 0.005) 0 else Math.ceil(f / 0.2).toInt() }
     }
 
     /**
@@ -231,7 +231,7 @@ open class MatchIndex(private val jdbc: JdbcTemplate) {
         val values = mutableListOf<Array<Any?>>()
         jdbc.batchUpdate("INSERT INTO product_index (product_id, tenant_id, source_hash, brand, search_text, family_key) VALUES (?,?,?,?,?,?)", products.map { p ->
             val own = p.attributes.properties().filter { it.value.isValueNode }.associate { it.key to it.value }
-            val merged = own.mapNotNull { (name, node) -> IndexValue.of(name, if (node.isBoolean) node.asBoolean() else node.asText())?.let { name to it } }.toMap() + published[p.id].orEmpty()
+            val merged = (own.mapNotNull { (name, node) -> IndexValue.of(name, if (node.isBoolean) node.asBoolean() else node.asText())?.let { name to it } }.toMap() + published[p.id].orEmpty()).let { it + StandIn.powers(it) }
             merged.forEach { (name, v) -> values += 
                 (if (v.num == null) VoltageRatings.of(name, v.txt) else null).let { r -> arrayOf(p.id, name, v.num, v.numHi, v.txt, v.key, r?.ac?.toTypedArray(), r?.dc?.toTypedArray()) } }
             val brand = merged["brand"]?.txt
@@ -243,7 +243,7 @@ open class MatchIndex(private val jdbc: JdbcTemplate) {
 
     companion object {
         /** Bump the number when the way values are read changes, so that every product is rebuilt. */
-        private const val HASH = """md5('7' || p.name || coalesce(p.mpn, '') || coalesce(p.class_id, 0) || p.attributes::text ||
+        private const val HASH = """md5('8' || p.name || coalesce(p.mpn, '') || coalesce(p.class_id, 0) || p.attributes::text ||
             coalesce((SELECT max(x.updated_at)::text || count(*) FROM product_attribute x WHERE x.product_id = p.id), ''))"""
         private const val BATCH = 500
         private val PASSED = setOf("gte", "lte", "gt", "lt")

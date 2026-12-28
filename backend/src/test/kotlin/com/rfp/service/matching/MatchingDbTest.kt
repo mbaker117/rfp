@@ -1179,4 +1179,56 @@ class MatchingDbTest(
         assertThat(r.product?.id to r.status).isEqualTo(h.id to "matched")
         assertThat(r.verdict("insulation_class")).isEqualTo("COMPLIANT")
     }
+
+    private fun motors(vararg properties: Pair<String, String>): ProductClass = classes.save(ProductClass(name = "AC Motor ${UUID.randomUUID()}")).also { c ->
+        (properties.toList() + ("poles" to "eq")).forEach { (n, op) -> defs.save(AttributeDef(productClass = c, name = n, label = n, datatype = "numeric", matchOp = op)) }
+    }
+    private fun motor(c: ProductClass, name: String, vararg specs: Pair<String, Any>) = product(name, null, { it.copy(productClass = c) }, *specs)
+
+    @Test
+    fun `power asked in HP finds motors printed in kW by the size the trade calls it, and the other way round`() {
+        val c = motors("power_hp" to "gte", "power_kw" to "gte")
+        val eleven = motor(c, "m11", "power_kw" to 11.0, "poles" to 4); val fifteen = motor(c, "m15", "power_kw" to 15.0, "poles" to 4)
+        motor(c, "m7", "power_kw" to 7.5, "poles" to 4); val imperial = motor(c, "i100", "power_hp" to 100, "poles" to 4); val both = motor(c, "b", "power_hp" to 1.2, "power_kw" to 0.9, "poles" to 2)
+
+        val hp15 = match("power_hp" to 15, "poles" to 4, productClass = c)
+        assertThat(hp15.product?.id to hp15.status).isEqualTo(eleven.id to "matched")
+        assertThat(hp15.results().getValue("power_hp")["offered"].asText()).isEqualTo("15 hp (11 kw)")
+        assertThat(match("power_hp" to 16, "poles" to 4, productClass = c).product?.id).isEqualTo(fifteen.id)
+        assertThat(match("power_kw" to 75, "poles" to 4, productClass = c).product?.id).isEqualTo(imperial.id)
+        assertThat(match("power_hp" to 1.2, "poles" to 2, productClass = c).let { it.product?.id to it.results().getValue("power_hp")["offered"].asText() }).isEqualTo(both.id to "1.2")
+        val odd = motor(c, "m4.1", "power_kw" to 4.1, "poles" to 2); motor(c, "m4.6", "power_kw" to 4.6, "poles" to 2)
+        assertThat(match("power_hp" to 5.5, "poles" to 2, productClass = c).product?.id).isEqualTo(odd.id)
+        assertThat(match("power_hp" to 125, "poles" to 4, productClass = c).status).isNotEqualTo("matched")
+    }
+
+    @Test
+    fun `the speed under load is answered by the speed of the field, and by no other field`() {
+        val c = motors("nameplate_rpm" to "gte", "synchronous_speed_rpm" to "eq", "power_kw" to "eq")
+        val m = listOf(3000, 1500, 1000, 750).associateWith { motor(c, "m$it", "synchronous_speed_rpm" to it, "power_kw" to 11, "poles" to 6000 / it) }
+        motor(c, "two", "synchronous_speed_rpm" to "750/1500", "power_kw" to 11)
+        fun of(name: String, rpm: Int) = match(name to rpm, "power_kw" to 11, productClass = c)
+        listOf("nameplate_rpm", "synchronous_speed_rpm").forEach { name ->
+            mapOf(2900 to 3000, 1450 to 1500, 1500 to 1500, 1380 to 1500, 960 to 1000, 720 to 750).forEach { (asked, field) ->
+                assertThat(of(name, asked).let { it.product?.id to it.status }).describedAs("$name $asked").isEqualTo(m.getValue(field).id to "matched")
+            }
+            listOf(900, 1200, 1800, 3600).forEach { assertThat(of(name, it).status).describedAs("$name $it").isNotEqualTo("matched") }
+        }
+        val verdict = of("nameplate_rpm", 1450).results().getValue("nameplate_rpm")
+        assertThat(verdict["offered"].asText() to verdict["verdict"].asText()).isEqualTo("1500 rpm (synchronous)" to "COMPLIANT")
+        // A motor that states its own speed is judged by that.
+        val own = motor(c, "own", "nameplate_rpm" to 1440, "synchronous_speed_rpm" to 1000, "power_kw" to 15)
+        assertThat(match("nameplate_rpm" to 1450, "power_kw" to 15, productClass = c).product?.id).isEqualTo(own.id)
+    }
+
+    @Test
+    fun `a thermal class printed with its temperature is the letter`() {
+        define("thermal_class", op = "gte")
+        val f = product("f", "thermal_class" to "155 (F)", "insulation_class" to "155 (F)", "poles" to 4)
+        listOf("thermal_class", "insulation_class").forEach { name ->
+            assertThat(match(name to "F", "poles" to 4).let { it.product?.id to it.status }).isEqualTo(f.id to "matched")
+            assertThat(match(name to "B", "poles" to 4).status).isEqualTo("matched")
+            assertThat(match(name to "H", "poles" to 4).status).isNotEqualTo("matched")
+        }
+    }
 }

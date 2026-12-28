@@ -7,7 +7,10 @@ import com.rfp.domain.CatalogDiff.Resolution
 import com.rfp.service.CatalogBatchResult
 import com.rfp.dto.ParsedProduct
 import com.rfp.repository.*
+import com.rfp.dto.AttributeDefDto
+import com.rfp.dto.ClassDefinition
 import com.rfp.service.CatalogIngestService
+import com.rfp.service.LlmException
 import com.rfp.service.LlmService
 import com.rfp.service.UnitNormalizationService
 import com.rfp.service.catalog.CatalogRefreshService.Group
@@ -112,6 +115,20 @@ class CatalogRefreshDbTest(
         refresh.acceptAll(three.id, Group.ALL, reviewer)
         em.flush(); em.clear()
         assertThat(all()).hasSize(7).contains("T1" to 50, "N1" to 6, "N1" to 10)
+    }
+
+    @Test
+    fun `an unusable answer about a new class costs its definitions and not the import`() {
+        val pump = "Pump-${UUID.randomUUID()}"; val fan = "Fan-${UUID.randomUUID()}"
+        every { llm.defineClass(pump, any()) } throws LlmException("LLM response is not JSON")
+        // It answers with the name of another class that exists.
+        every { llm.defineClass(fan, any()) } returns ClassDefinition(breaker.name, listOf(AttributeDefDto("flow_m3h", "Flow", "numeric", "gte", "m3/h")))
+
+        val run = import(item("P1").copy(className = pump), item("F1").copy(className = fan), item("A1"))
+
+        assertThat(run.status to run.complete).isEqualTo("DONE" to true)
+        assertThat(listOf("P1", "F1", "A1").map { classes.findById(product(it).productClass!!.id).get().name }).containsExactly(pump, fan, breaker.name)
+        assertThat(defs.findByProductClassId(product("F1").productClass!!.id).map { it.name }).containsExactly("flow_m3h")
     }
 
     @Test

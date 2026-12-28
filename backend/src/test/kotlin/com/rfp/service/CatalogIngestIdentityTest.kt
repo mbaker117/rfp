@@ -193,4 +193,11 @@ class CatalogIngestIdentityTest {
 
         assertThat(powers()).containsExactly("0.37")
     }
+
+    @Test
+    fun `a series read as the brand is stored as the series`() {
+        ingestProducts(rated("K21R 132 S4", "power_kw" to 5.5, "brand" to "K21R"), rated("X9", "power_kw" to 4.0, "brand" to "Siemens"))
+
+        assertThat(rows.map { it.attributes.contains("\"series\":\"K21R\"") to it.attributes.contains("brand") }).containsExactly(true to false, false to true)
+    }
 }

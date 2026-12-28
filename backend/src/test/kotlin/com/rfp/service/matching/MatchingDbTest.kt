@@ -1231,4 +1231,26 @@ class MatchingDbTest(
             assertThat(match(name to "H", "poles" to 4).status).isNotEqualTo("matched")
         }
     }
+
+    @Test
+    fun `a maker's own list answers for its make, and never says that a product is of another`() {
+        supplier = suppliers.save(supplier.copy(name = "Vem${supplier.id}  Motors"))
+        val maker = "VEM${supplier.id}"
+        val own = product("K21R 132 S4", "K21R 132 S4", specs = arrayOf("poles" to 4, "brand" to "K21R"))
+        product("sold as well", "poles" to 4, "brand" to "Siemens")
+
+        val asked = match("brand" to maker, "poles" to 4)
+        assertThat(asked.product?.id to asked.status).isEqualTo(own.id to "matched")
+        assertThat(asked.results().getValue("brand")["offered"].asText()).isEqualTo("Vem${supplier.id}  Motors")
+        assertThat(match("brand" to "$maker Motors GmbH", "poles" to 4).status).isEqualTo("matched")
+
+        val other = match("brand" to "ABB", "poles" to 4)
+        assertThat(other.product to other.reason).isEqualTo(null to "brand_not_carried")
+        fun verdict(id: Long) = other.others().single { it["productId"].asLong() == id }["attributeVerdicts"].single { it["attr"].asText() == "brand" }["verdict"].asText()
+        assertThat(verdict(own.id)).describedAs("nobody has said whose it is").isEqualTo("UNVERIFIABLE")
+
+        rule("equal_forbidden")
+        fun line(vararg makes: String) = """{"brand_mentions":[${makes.joinToString { """{"brand":"$it","equal_allowed":true}""" }}]}"""
+        assertThat(match("poles" to 4, contract = line(maker, "Lovato")).product?.id).isEqualTo(own.id)
+    }
 }

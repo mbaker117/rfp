@@ -266,4 +266,37 @@ class AttributeMergeTest {
         verify(exactly = 3) { llmService.findDuplicateAttributes(any(), any()) }
         assertThat(defs.map { it.name }).containsExactlyInAnyOrder("phase", "motor_type", "power_hp")
     }
+
+    @Test
+    fun `an import takes over the names and spellings the catalog has, whichever the model prefers`() {
+        repeat(3) { products += product("""{"insulation_class":"F","enclosure":"TEFC","rating_v":230}""") }
+        val old = products.toList()
+        repeat(5) { products += product("""{"thermal_class":"H","enclosure":"Totally Enclosed","rating_v":"230/400"}""") }
+        val imported = products.drop(3).map { it.id }.toSet()
+        defs += def("insulation_class"); defs += def("enclosure"); defs += def("rating_v", "numeric")
+        every { llmService.defineAttributes(any(), any()) } returns emptyList()
+        every { llmService.findDuplicateAttributes(any(), any()) } returns listOf(DuplicateGroup("thermal_class", listOf("insulation_class")))
+        every { llmService.findValueSynonyms(any(), any()) } returns mapOf("enclosure" to mapOf("TEFC" to "T.E.F.C."), "insulation_class" to emptyMap())
+        products += product("""{"enclosure":"T.E.F.C."}""")
+
+        service().syncClasses(listOf(10L), imported = imported + products.last().id)
+
+        assertThat(products.take(3)).isEqualTo(old)
+        assertThat(products.drop(3).take(5)).allMatch { attrsOf(it)["insulation_class"] == "H" && !attrsOf(it).containsKey("thermal_class") }
+        assertThat(attrsOf(products.last())["enclosure"]).isEqualTo("TEFC")
+        assertThat(aliases.map { it.alias to it.canonicalName }).containsExactly("thermal_class" to "insulation_class")
+        // The new supplier's dual ratings are no reason to compare everybody's voltage as words.
+        assertThat(defs.single { it.name == "rating_v" }.datatype).isEqualTo("numeric")
+    }
+
+    @Test
+    fun `an import does not merge two names that are both in use`() {
+        products += product("""{"phase":3}"""); products += product("""{"phases":3}""")
+        val new = product("""{"phase":1}""").also { products += it }
+        defs += def("phase", "numeric"); defs += def("phases", "numeric")
+        every { llmService.findDuplicateAttributes(any(), any()) } returns listOf(DuplicateGroup("phase", listOf("phases")))
+
+        assertThat(service().mergeDuplicates(10L, setOf(new.id))).isEqualTo(0)
+        assertThat(service().mergeDuplicates(10L)).isEqualTo(1)
+    }
 }

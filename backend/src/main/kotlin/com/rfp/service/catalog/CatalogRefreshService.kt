@@ -342,7 +342,7 @@ open class CatalogRefreshService(
     open fun anchor(ingestId: Long, productIds: Set<Long>) {
         if (productIds.isEmpty()) return
         try {
-            schema?.syncClasses(products.findAllById(productIds).mapNotNull { it.productClass?.id }.distinct())
+            schema?.syncClasses(products.findAllById(productIds).mapNotNull { it.productClass?.id }.distinct(), imported = productIds)
             val documentId = ingests.findById(ingestId).orElse(null)?.documentId ?: return
             val bytes = store?.bytesOf(documentId) ?: return
             val source = CatalogAnchorService.Source(bytes, documentId, ingestId)

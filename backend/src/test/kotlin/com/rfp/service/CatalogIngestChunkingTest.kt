@@ -339,7 +339,7 @@ class CatalogIngestChunkingTest {
     fun `attribute definitions are synced for the classes an import touched`() {
         every { llmService.parseCatalogChunk(any(), any(), any()) } answers { ok(productFor(firstArg())) }
         val schema = mockk<AttributeSchemaService>()
-        every { schema.syncClasses(any()) } returns AttributeSchemaService.SyncResult(added = 2, fixed = 1)
+        every { schema.syncClasses(any(), any(), any()) } returns AttributeSchemaService.SyncResult(added = 2, fixed = 1)
         every { schema.canonicalize(any(), any()) } answers { secondArg() }
         val svc = CatalogIngestService(
             supplierRepo, productClassRepo, attrDefRepo, productRepo,
@@ -349,7 +349,7 @@ class CatalogIngestChunkingTest {
 
         svc.runIngest(ingest, fourPages, "upload")
 
-        verify(exactly = 1) { schema.syncClasses(setOf(10L)) }
+        verify(exactly = 1) { schema.syncClasses(setOf(10L), false, match { it.isNotEmpty() }) }
         assertThat(savedIngests.last().stepLog).contains("Attribute definitions: 2 added, 1 corrected, 0 identifier(s) removed")
         assertThat(savedIngests.last().status).isEqualTo("DONE")
     }
@@ -358,7 +358,7 @@ class CatalogIngestChunkingTest {
     fun `a failing attribute sync does not fail the import`() {
         every { llmService.parseCatalogChunk(any(), any(), any()) } answers { ok(productFor(firstArg())) }
         val schema = mockk<AttributeSchemaService>()
-        every { schema.syncClasses(any()) } throws RuntimeException("db hiccup")
+        every { schema.syncClasses(any(), any(), any()) } throws RuntimeException("db hiccup")
         every { schema.canonicalize(any(), any()) } answers { secondArg() }
         val svc = CatalogIngestService(
             supplierRepo, productClassRepo, attrDefRepo, productRepo,

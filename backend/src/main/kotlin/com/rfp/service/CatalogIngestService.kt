@@ -265,7 +265,7 @@ open class CatalogIngestService(
         schemaService?.let { schema ->
             // Never fail an import over its class schemas; the admin endpoint can re-run the sync.
             try {
-                val r = schema.syncClasses(touchedClassIds)
+                val r = schema.syncClasses(touchedClassIds, imported = seenIds.toSet())
                 if (r.added + r.fixed + r.removed + r.merged + r.values > 0)
                     log("Attribute definitions: ${r.added} added, ${r.fixed} corrected, ${r.removed} identifier(s) removed" +
                         (if (r.merged > 0) ", ${r.merged} duplicate spec name(s) merged" else "") +

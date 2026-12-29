@@ -27,6 +27,15 @@ object PropertyNames {
         return read.filterValues { it!!.grade == null || it.grade == Grade.ULTIMATE }.keys.toList()
     }
 
+    /** Whether [name] is a breaking capacity of any kind, under whatever name. */
+    fun isBreakingCapacity(name: String): Boolean = breaking(name) != null
+
+    /** [translations] (old name to new) without those that would put ratings at two voltages under one name and lose which is which. */
+    fun keepingVoltages(translations: Map<String, String>): Map<String, String> {
+        val mixed = translations.entries.groupBy({ it.value }, { breakingVoltage(it.key) }).filterValues { it.filterNotNull().distinct().size > 1 }.keys
+        return translations.filter { (old, new) -> new !in mixed || breakingVoltage(old) == null }
+    }
+
     /** Whether [name] says which of the breaking capacities it means. */
     fun saysWhich(name: String): Boolean = breaking(name)?.grade != null
 

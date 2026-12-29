@@ -249,7 +249,7 @@ open class MatchingEngineService(
         val defs = classIds.reversed().flatMap { attrDefRepo.findByProductClassId(it) }.associateBy { it.name }
         val stated: Map<String, Any?> = mapper.readValue(line.attributes)
         val inWords = other?.let { index.wordsIn(it, stated) }.orEmpty()
-        val today = index.renamed(classIds, stated.keys - defs.keys).filterValues { it !in stated }
+        val today = PropertyNames.keepingVoltages(index.renamed(classIds, stated.keys - defs.keys).filterValues { it !in stated })
         // A line read before two names were merged says the voltage in a name that no product has any more.
         val voltage = today.filterValues { PropertyNames.breakingVoltage(it) == null }.keys.mapNotNull(PropertyNames::breakingVoltage).distinct().singleOrNull()
             ?.let { PropertyNames.voltageProperty(defs.keys) to it }?.takeIf { it.first !in stated }

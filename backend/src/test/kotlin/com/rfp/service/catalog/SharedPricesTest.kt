@@ -31,8 +31,8 @@ class SharedPricesTest {
         ByteArrayOutputStream().also(doc::save).toByteArray()
     }
 
-    private fun prices(pdf: ByteArray, vararg known: Pair<Int, String>): List<String?> = SharedPrices(pdf).use { s ->
-        s.fill(codes.mapIndexed { i, code -> ParsedProduct("Fuse", "Fuse", code, known.toMap()[i + 1]?.toBigDecimal(), "INR".takeIf { known.toMap().containsKey(i + 1) }) }, 1..1).map { p -> p.price?.let { "${it.toPlainString()} ${p.currency}" } }
+    private fun prices(pdf: ByteArray, vararg known: Pair<Int, String>): List<String?> = PrintedPages(pdf).use { pages ->
+        SharedPrices(pages).fill(codes.mapIndexed { i, code -> ParsedProduct("Fuse", "Fuse", code, known.toMap()[i + 1]?.toBigDecimal(), "INR".takeIf { known.toMap().containsKey(i + 1) }) }, 1..1).map { p -> p.price?.let { "${it.toPlainString()} ${p.currency}" } }
     }
 
     @Test

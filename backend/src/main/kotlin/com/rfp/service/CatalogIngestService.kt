@@ -17,6 +17,8 @@ import com.rfp.service.catalog.DocumentTriage
 import com.rfp.service.catalog.EditionProduct
 import com.rfp.service.catalog.DecimalComma
 import com.rfp.service.catalog.Make
+import com.rfp.service.catalog.PrintedPages
+import com.rfp.service.catalog.PrintedRows
 import com.rfp.service.catalog.ProductFinder
 import com.rfp.service.catalog.ReadCodes
 import com.rfp.service.catalog.SharedPrices
@@ -210,7 +212,7 @@ open class CatalogIngestService(
         var codes = ReadCodes()
         val outcomes = mutableMapOf<Int, List<ParsedProduct>>()
         val disputes = mutableListOf<Pair<Long, Disputed>>()
-        val shared = pdf?.let { bytes -> runCatching { SharedPrices(bytes) }.getOrNull() }
+        val printed = pdf?.let { bytes -> runCatching { PrintedPages(bytes) }.getOrNull() }
         val workers = parallelism.coerceAtLeast(1)
         val pool = Executors.newFixedThreadPool(workers)
         try {
@@ -231,8 +233,9 @@ open class CatalogIngestService(
                                 if (p.price != null && currency == null) openPrices++
                                 p.copy(attributes = Make.corrected(if (commas) DecimalComma.plain(p.attributes) else p.attributes, p.mpn, p.name), price = p.price.takeIf { currency != null }, currency = currency)
                             }
-                            val (settled, disputed) = Disputed.settle(plain, toProcess[i].text)
-                            o.copy(products = shared?.fill(settled, toProcess[i].pages) ?: settled, disputed = disputed)
+                            val rows = printed?.let { PrintedRows(it).check(plain, toProcess[i].parts) }
+                            val (settled, disputed) = Disputed.settle(rows?.products ?: plain, toProcess[i].text)
+                            o.copy(products = printed?.let { SharedPrices(it).fill(settled, toProcess[i].pages) } ?: settled, disputed = disputed, changes = rows?.changes.orEmpty())
                         }
                     } catch (e: ExecutionException) {
                         val cause = e.cause ?: e
@@ -266,6 +269,9 @@ open class CatalogIngestService(
                         ids.forEach { pagesByProduct.putIfAbsent(it, toProcess[i].pages) }
                         outcome.disputed.forEach { d -> outcome.products.indexOfFirst { ChunkReader.identity(it) == ChunkReader.identity(d.product) }.let { at -> if (at >= 0) disputes += ids[at] to d } }
                     }
+                    val moved = outcome.changes.filter { it.from != null }
+                    if (moved.isNotEmpty()) log("${moved.size} value(s) on ${moved.distinctBy { it.code }.size} product(s) were read from another row of their table and corrected by the place of their order code on the page: " +
+                        moved.take(EXAMPLES).joinToString("; ") { "${it.code} ${it.property} ${it.from} is ${it.to}" })
                     if (outcome.disputed.isNotEmpty()) log("WARNING: ${outcome.disputed.size} order code(s) were read with two different values although they are printed once; those values are left out until a person decides: " +
                         outcome.disputed.take(EXAMPLES).joinToString("; ") { d -> ChunkReader.identity(d.product) + " " + (d.values.map { (name, v) -> "$name ${v.first} or ${v.second}" } + listOfNotNull("price".takeIf { d.price })).joinToString(", ") })
                     log("$label: ${outcome.products.size} product(s)" + when {
@@ -278,7 +284,7 @@ open class CatalogIngestService(
             }
         } finally {
             pool.shutdownNow()
-            shared?.close()
+            printed?.close()
         }
         if (openPrices > 0) log("WARNING: $openPrices price(s) were left out because the document does not say in which of its currencies they are")
         val lost = unread(toProcess, outcomes, codes, paged = pdf != null) { log(it) }
@@ -360,7 +366,9 @@ open class CatalogIngestService(
         val calls: Int,
         val stillTruncated: Boolean,
         val fromCache: Boolean = false,
-        val disputed: List<Disputed> = emptyList()
+        val disputed: List<Disputed> = emptyList(),
+        /** What stood in another row than the model said. */
+        val changes: List<PrintedRows.Change> = emptyList()
     )
 
     /**

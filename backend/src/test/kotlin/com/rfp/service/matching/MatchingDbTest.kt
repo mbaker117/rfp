@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.rfp.domain.*
 import com.rfp.repository.*
+import com.rfp.service.AttributeSchemaService
 import com.rfp.service.AuditLog
 import com.rfp.service.EnrichedAlt
 import com.rfp.service.LlmException
@@ -35,7 +36,7 @@ class MatchingDbTest(
     @Autowired val users: AppUserRepository, @Autowired val tenders: TenderRepository, @Autowired val lines: TenderLineRepository,
     @Autowired val tenderSuppliers: TenderSupplierRepository, @Autowired val suppliers: SupplierRepository, @Autowired val products: ProductRepository,
     @Autowired val classes: ProductClassRepository, @Autowired val defs: AttributeDefRepository, @Autowired val results: MatchResultRepository,
-    @Autowired val prices: ProductPriceRepository, @Autowired val attributes: ProductAttributeRepository, @Autowired val centroids: ClassEmbeddingRepository, @Autowired val aliases: ClassAliasRepository, @Autowired val rules: MatchRuleRepository, @Autowired val audit: AuditEventRepository, @Autowired val phrases: MatchAliasRepository, @Autowired val corrections: CorrectionRepository, @Autowired val decisions: MatchDecisionRepository, @Autowired val em: EntityManager, @Autowired val jdbc: JdbcTemplate,
+    @Autowired val prices: ProductPriceRepository, @Autowired val attributes: ProductAttributeRepository, @Autowired val centroids: ClassEmbeddingRepository, @Autowired val aliases: ClassAliasRepository, @Autowired val rules: MatchRuleRepository, @Autowired val audit: AuditEventRepository, @Autowired val phrases: MatchAliasRepository, @Autowired val corrections: CorrectionRepository, @Autowired val decisions: MatchDecisionRepository, @Autowired val specNames: AttributeAliasRepository, @Autowired val em: EntityManager, @Autowired val jdbc: JdbcTemplate,
 ) {
     private val json = ObjectMapper()
     private lateinit var supplier: Supplier
@@ -1252,5 +1253,46 @@ class MatchingDbTest(
         rule("equal_forbidden")
         fun line(vararg makes: String) = """{"brand_mentions":[${makes.joinToString { """{"brand":"$it","equal_allowed":true}""" }}]}"""
         assertThat(match("poles" to 4, contract = line(maker, "Lovato")).product?.id).isEqualTo(own.id)
+    }
+
+    @Test
+    fun `products of one catalog that name the breaking capacity differently all answer, and what a person confirmed survives the merge`() {
+        val a = product("a", "poles" to 3, "rated_current_a" to 100, "breaking_capacity_ka" to 36)
+        val b = product("b", "poles" to 3, "rated_current_a" to 160, "breaking_capacity_415v_ka" to 50)
+        val c = product("c", "poles" to 3, "rated_current_a" to 250, "interrupting_capacity_ka" to 70)
+        product("d", "poles" to 3, "rated_current_a" to 400, "breaking_capacity_ka" to 36)
+        val old = defs.save(AttributeDef(productClass = mccb, name = "interrupting_capacity_ka", label = "x", datatype = "numeric", matchOp = "gte"))
+        attributes.save(ProductAttribute(productId = c.id, attrDefId = old.id, valueNum = BigDecimal(65), valueCanonical = BigDecimal(65), provenance = Provenance.HUMAN))
+        fun ask(amps: Int, ka: Int, name: String = "breaking_capacity_ka") = match("poles" to 3, "rated_current_a" to amps, name to ka)
+        assertThat(ask(160, 50).status).describedAs("before").isNotEqualTo("matched")
+
+        val schema = AttributeSchemaService(classes, defs, products, llm, specNames, attributes)
+        assertThat(schema.mergeSameNames(mccb.id)).isEqualTo(1)
+        em.flush(); em.clear()
+
+        assertThat(ask(100, 36).let { it.product?.id to it.status }).isEqualTo(a.id to "matched")
+        assertThat(ask(160, 50).let { it.product?.id to it.status }).isEqualTo(b.id to "matched")
+        assertThat(ask(250, 65).let { it.product?.id to it.status }).isEqualTo(c.id to "matched")
+        assertThat(ask(250, 70).status).describedAs("a person said 65").isNotEqualTo("matched")
+        assertThat(attributes.findByProductId(c.id).single().let { it.provenance to it.valueNum!!.toInt() }).isEqualTo(Provenance.HUMAN to 65)
+
+        // A line read before the merge asks for a voltage, which is not forgotten: only b is known to hold at 415 V.
+        defs.save(AttributeDef(productClass = mccb, name = "breaking_capacity_voltage_v", label = "x", datatype = "numeric", matchOp = "gte"))
+        assertThat(ask(100, 36, "breaking_capacity_415v_ka").let { it.product?.id to it.status }).isEqualTo(b.id to "matched")
+    }
+
+    @Test
+    fun `of two values for one property the one a person confirmed is kept`() {
+        val p = product("p", "breaking_capacity_ka" to 36, "icu_ka" to 36)
+        val to = defs.findByProductClassId(mccb.id).single { it.name == "breaking_capacity_ka" }
+        val from = defs.save(AttributeDef(productClass = mccb, name = "icu_ka", label = "x", datatype = "numeric", matchOp = "gte"))
+        fun row(def: AttributeDef, n: Int, by: Provenance) = attributes.save(ProductAttribute(productId = p.id, attrDefId = def.id, valueNum = BigDecimal(n), valueCanonical = BigDecimal(n), provenance = by))
+        row(to, 36, Provenance.LLM_PARSE); row(from, 35, Provenance.HUMAN)
+        em.flush()
+
+        AttributeSchemaService(classes, defs, products, llm, specNames, attributes).mergeSameNames(mccb.id)
+        em.flush(); em.clear()
+
+        assertThat(attributes.findByProductId(p.id).single().let { Triple(it.attrDefId, it.valueNum!!.toInt(), it.provenance) }).isEqualTo(Triple(to.id, 35, Provenance.HUMAN))
     }
 }

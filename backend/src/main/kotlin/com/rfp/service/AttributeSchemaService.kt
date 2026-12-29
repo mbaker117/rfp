@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.rfp.domain.AttributeAlias
 import com.rfp.domain.AttributeDef
+import com.rfp.domain.Product
+import com.rfp.domain.ProductClass
 import com.rfp.dto.AttributeMeta
 import com.rfp.dto.AttributeSample
 import com.rfp.dto.AttributeUsage
@@ -11,6 +13,7 @@ import com.rfp.dto.DuplicateGroup
 import com.rfp.dto.ValueUsage
 import com.rfp.repository.AttributeAliasRepository
 import com.rfp.repository.AttributeDefRepository
+import com.rfp.repository.ProductAttributeRepository
 import com.rfp.repository.ProductClassRepository
 import com.rfp.repository.ProductRepository
 import org.slf4j.LoggerFactory
@@ -36,7 +39,8 @@ class AttributeSchemaService(
     private val attrDefRepo: AttributeDefRepository,
     private val productRepo: ProductRepository,
     private val llmService: LlmService,
-    private val aliasRepo: AttributeAliasRepository? = null
+    private val aliasRepo: AttributeAliasRepository? = null,
+    private val valueRepo: ProductAttributeRepository? = null,
 ) {
     data class SyncResult(
         val added: Int = 0, val fixed: Int = 0, val removed: Int = 0, val merged: Int = 0, val values: Int = 0
@@ -65,11 +69,12 @@ class AttributeSchemaService(
             // failure here used to abandon every class after it.
             acc + try {
                 normalizeAccessorySpecs(id)
+                val same = mergeSameNames(id, imported)
                 val synced = syncClass(id, imported)
                 val merged = if (alwaysMerge || synced.added > 0) mergeUntilStable(id, imported) else 0
                 val values = mergeValueSpellings(id, imported)
                 val resynced = if (merged + values > 0) syncClass(id, imported) else SyncResult()
-                synced + resynced + SyncResult(merged = merged, values = values)
+                synced + resynced + SyncResult(merged = same + merged, values = values)
             } catch (e: Exception) {
                 log.warn("Attribute sync for class {} failed, continuing with the rest: {}", id, e.message)
                 SyncResult()
@@ -88,13 +93,43 @@ class AttributeSchemaService(
     }
 
     /**
+     * Merges the names of one class that are one property by their words ([PropertyNames]), without a model. It looks at every
+     * name the products carry, also those too rare to have a definition. Returns groups merged.
+     */
+    fun mergeSameNames(classId: Long, imported: Set<Long>? = null): Int {
+        if (aliasRepo == null) return 0
+        val productClass = productClassRepo.findById(classId).orElse(null) ?: return 0
+        val products = productRepo.findByProductClassId(classId)
+        val working = products.associate { p -> p.id to readAttributes(p.attributes).toMutableMap() }
+        val uses = working.values.flatMap { a -> a.filterValues { it != null }.keys }.filterNot(::isIdentifier).groupingBy { it }.eachCount()
+        val groups = (PropertyNames.groups(uses.keys) + listOfNotNull(breakingCapacities(uses.keys, working.values))).filter { it.size > 1 }
+        if (groups.isEmpty()) return 0
+        val defined = attrDefRepo.findByProductClassId(classId).map { it.name }.toSet()
+        // The name without a voltage first, since that is what a tender asks for; then the usual one.
+        val order = compareBy<String>({ PropertyNames.breakingVoltage(it) != null }, { -(uses[it] ?: 0) }, { it !in defined }, { it != it.lowercase() }, { it })
+        val proposed = groups.map { it.sortedWith(order) }.map { DuplicateGroup(it.first(), it.drop(1)) }
+        return merge(productClass, products, working, proposed.mapNotNull { keepEstablished(it, established(working, imported)) })
+    }
+
+    /** The names for the breaking capacity of a class, unless its products show that they are not one figure. */
+    private fun breakingCapacities(names: Set<String>, products: Collection<Map<String, Any?>>): List<String>? {
+        val all = PropertyNames.breakingCapacities(names)
+        val voltages = all.mapNotNull(PropertyNames::breakingVoltage).toSet() +
+            PropertyNames.voltageProperty(names).let { v -> products.mapNotNull { it[v]?.let(::plain) } }
+        if (voltages.size > 1) return null
+        fun differ(some: List<String>) = products.any { a -> some.mapNotNull { a[it] }.zipWithNext().any { (x, y) -> !sameValue(x, y) } }
+        // A class that states two capacities tells them apart: then a plain name could be either.
+        return if (!differ(all)) all else all.filter(PropertyNames::saysWhich).takeUnless(::differ)
+    }
+
+    /**
      * Merges spec keys of one class that are the same spec under different names ("phase"/"phases") into the
      * canonical key: moves alias values on every product, translates value spellings, removes the alias
      * definitions and records the aliases for [canonicalize]. The LLM proposes groups; a group is vetoed when its
      * keys disagree on any product that carries both, because then they are different specs. Returns groups merged.
      */
     fun mergeDuplicates(classId: Long, imported: Set<Long>? = null): Int {
-        val aliasRepo = aliasRepo ?: return 0
+        if (aliasRepo == null) return 0
         val productClass = productClassRepo.findById(classId).orElse(null) ?: return 0
         val defs = attrDefRepo.findByProductClassId(classId).filterNot { isIdentifier(it.name) }
         if (defs.size < 2) return 0
@@ -105,30 +140,41 @@ class AttributeSchemaService(
             val seen = working.values.mapNotNull { it[d.name] }
             AttributeUsage(d.name, seen.size, seen.map { it.toString() }.distinct().take(SAMPLES_PER_KEY + 3))
         }
+        val names = defs.map { it.name }.toSet()
         val groups = try {
             llmService.findDuplicateAttributes(productClass.name, usage)
         } catch (e: Exception) {
             log.warn("Duplicate spec detection for class '{}' failed: {}", productClass.name, e.message)
             return 0
-        }.mapNotNull { keepEstablished(it, established(working, imported)) }
+        }.mapNotNull { g -> g.copy(aliases = g.aliases.filter { it in names && !PropertyNames.apart(g.canonical, it) }).takeIf { g.canonical in names && it.aliases.isNotEmpty() } }
+            .mapNotNull { keepEstablished(it, established(working, imported)) }
+        return merge(productClass, products, working, groups)
+    }
 
-        val defsByName = defs.associateBy { it.name }
+    /** Carries out [groups] on [working], the attributes of [products], unless a product shows that two names are not one. */
+    private fun merge(productClass: ProductClass, products: List<Product>, working: Map<Long, MutableMap<String, Any?>>, groups: List<DuplicateGroup>): Int {
+        val aliasRepo = aliasRepo ?: return 0
+        val classId = productClass.id
+        val defsByName = attrDefRepo.findByProductClassId(classId).associateBy { it.name }.toMutableMap()
         // Grows as aliases are saved: two groups in one pass can name the same alias, and a second insert of it
         // violates the (class_id, alias) unique key — which used to abandon the whole sync for the import.
-        val knownAliases = aliasRepo.findByClassId(classId).map { it.alias }.toMutableSet()
+        val known = aliasRepo.findByClassId(classId).associateBy { it.alias }.toMutableMap()
         val changed = mutableSetOf<Long>()
+        val gone = mutableSetOf<String>()
         var merged = 0
         groups.forEach { g ->
-            val canonicalDef = defsByName[g.canonical] ?: return@forEach
-            val aliasDefs = g.aliases.mapNotNull { defsByName[it] }
-            if (aliasDefs.isEmpty()) return@forEach
+            // A name an earlier group of this pass has used up.
+            if (g.canonical in gone || g.aliases.all { it in gone }) return@forEach
             // The value translations that come with a key merge get the same veto as a spelling merge.
             val valueMap = ValueMergeVeto.filter(g.valueMap).mapKeys { it.key.trim().lowercase() }
             fun translate(v: Any?): Any? = v?.let { valueMap[it.toString().trim().lowercase()] ?: it }
+            // A name that is given up may be the only place that says the voltage.
+            val volts = if (PropertyNames.breakingVoltage(g.canonical) != null) emptyMap() else g.aliases.mapNotNull { a -> PropertyNames.breakingVoltage(a)?.let { a to it } }.toMap()
+            val voltage = PropertyNames.voltageProperty(working.values.flatMap { it.keys }.toSet() + defsByName.keys)
 
             val conflict = working.values.any { a ->
-                val c = a[g.canonical] ?: return@any false
-                g.aliases.any { al -> a[al]?.let { !sameValue(translate(it), translate(c)) } ?: false }
+                val said = (listOf(g.canonical) + g.aliases).mapNotNull { a[it] }.map(::translate)
+                said.zipWithNext().any { (x, y) -> !sameValue(x, y) } || volts.any { (alias, v) -> a[alias] != null && a[voltage]?.let { !sameValue(it, v) } ?: false }
             }
             if (conflict) {
                 log.info("Not merging {} into {} for class '{}': they differ on the same products", g.aliases, g.canonical, productClass.name)
@@ -140,19 +186,35 @@ class AttributeSchemaService(
                     if (a.containsKey(al)) {
                         val v = a.remove(al)
                         if (a[g.canonical] == null) a[g.canonical] = v
+                        if (v != null && a[voltage] == null) volts[al]?.let { a[voltage] = number(it) }
                         changed += id
                     }
                 }
                 a[g.canonical]?.let { v -> translate(v).let { t -> if (t != v) { a[g.canonical] = t; changed += id } } }
             }
-            if (g.valueMap.isNotEmpty()) {
-                val all = readStringMap(canonicalDef.valueAliases) + g.valueMap
-                attrDefRepo.save(canonicalDef.copy(valueAliases = mapper.writeValueAsString(all)))
+            val aliasDefs = g.aliases.mapNotNull { defsByName.remove(it) }
+            // Without a definition of its own the name takes over one, with what a person decided about it.
+            val canonicalDef = defsByName[g.canonical] ?: aliasDefs.firstOrNull()?.let { attrDefRepo.save(it.copy(name = g.canonical)) }
+            if (canonicalDef != null) {
+                defsByName[g.canonical] = canonicalDef
+                if (g.valueMap.isNotEmpty()) {
+                    val all = readStringMap(canonicalDef.valueAliases) + g.valueMap
+                    defsByName[g.canonical] = attrDefRepo.save(canonicalDef.copy(valueAliases = mapper.writeValueAsString(all)))
+                }
+                val left = aliasDefs.filter { it.id != canonicalDef.id }
+                // Rows go with their definition, also those a person has confirmed.
+                valueRepo?.let { values -> left.forEach { values.dropUnconfirmed(it.id, canonicalDef.id); values.handOver(it.id, canonicalDef.id) } }
+                if (left.isNotEmpty()) attrDefRepo.deleteAll(left)
             }
-            attrDefRepo.deleteAll(aliasDefs)
-            g.aliases.filter { knownAliases.add(it) }.forEach {
-                aliasRepo.save(AttributeAlias(classId = classId, alias = it, canonicalName = g.canonical))
+            // A name that products go by again is no longer another name for something else.
+            known.remove(g.canonical)?.let(aliasRepo::delete)
+            // What was translated to a name given up now has to go on to the new one.
+            known.values.filter { it.canonicalName in g.aliases && it.alias != g.canonical }.forEach { known[it.alias] = aliasRepo.save(it.copy(canonicalName = g.canonical)) }
+            g.aliases.filter { it !in known }.forEach {
+                known[it] = aliasRepo.save(AttributeAlias(classId = classId, alias = it, canonicalName = g.canonical))
             }
+            gone += g.aliases
+            log.info("Class '{}': {} is one property with {}", productClass.name, g.aliases, g.canonical)
             merged++
         }
         if (changed.isNotEmpty()) {
@@ -162,6 +224,11 @@ class AttributeSchemaService(
         }
         return merged
     }
+
+    private fun plain(value: Any): String = SpecNumbers.parse(value)?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: value.toString().trim()
+
+    /** "415" as the number it is; "250 dc" stays as it is. */
+    private fun number(voltage: String): Any = voltage.toIntOrNull() ?: voltage
 
     /**
      * Rewrites spellings of one value within a text spec ("PSC" -> "Permanent Split Capacitor") to one canonical
@@ -307,9 +374,14 @@ class AttributeSchemaService(
             val key = aliases[k] ?: k
             if (key == k || !out.containsKey(key)) out[key] = v
         }
+        voltageOf(split.keys, aliases)?.let { v -> PropertyNames.voltageProperty(attrDefRepo.findByProductClassId(classId).map { it.name }).let { if (it !in out) out[it] = number(v) } }
         valueMaps.forEach { (k, m) -> out[k]?.let { v -> m[v.toString().trim().lowercase()]?.let { out[k] = it } } }
         return out
     }
+
+    /** The voltage that only the names in [said] state, once [aliases] has replaced them. */
+    private fun voltageOf(said: Set<String>, aliases: Map<String, String>): String? =
+        said.filter { n -> aliases[n]?.let { PropertyNames.breakingVoltage(it) == null } ?: false }.mapNotNull(PropertyNames::breakingVoltage).distinct().singleOrNull()
 
     private fun sameValue(a: Any?, b: Any?): Boolean {
         if (a == null || b == null) return a == b
@@ -349,7 +421,7 @@ class AttributeSchemaService(
             val seen = before[def.name] ?: values[def.name]
             // Without product data the datatype can't be checked, but a numeric unit still follows the key suffix.
             val datatype = seen?.let { inferDatatype(it, def.datatype) } ?: def.datatype
-            val unit = if (datatype == "numeric") unitFromKey(def.name) ?: def.canonicalUnit else null
+            val unit = if (datatype == "numeric") PropertyNames.unit(def.name) ?: def.canonicalUnit else null
             val matchOp = matchOpFor(datatype, def.matchOp, def.name)
             if (datatype != def.datatype || unit != def.canonicalUnit || matchOp != def.matchOp) {
                 attrDefRepo.save(def.copy(datatype = datatype, canonicalUnit = unit, matchOp = matchOp))
@@ -376,7 +448,7 @@ class AttributeSchemaService(
                     label = meta[key]?.label ?: humanize(key),
                     datatype = datatype,
                     matchOp = matchOpFor(datatype, meta[key]?.matchOp ?: "eq", key),
-                    canonicalUnit = if (datatype == "numeric") unitFromKey(key) else null
+                    canonicalUnit = if (datatype == "numeric") PropertyNames.unit(key) else null
                 ))
             }
         }
@@ -405,9 +477,6 @@ class AttributeSchemaService(
         else -> "eq"
     }
 
-    private fun unitFromKey(key: String): String? =
-        UNIT_SUFFIXES.entries.firstOrNull { key.endsWith("_${it.key}") }?.value
-
     private fun humanize(key: String) =
         key.split('_').joinToString(" ") { it.replaceFirstChar(Char::uppercase) }
 
@@ -423,7 +492,8 @@ class AttributeSchemaService(
             "pct" to "%", "rpm" to "rpm", "hp" to "hp", "kw" to "kW", "w" to "W", "kv" to "kV", "v" to "V",
             "ma" to "mA", "a" to "A", "khz" to "kHz", "hz" to "Hz", "c" to "°C", "f" to "°F", "mm" to "mm",
             "cm" to "cm", "m" to "m", "in" to "in", "ft" to "ft", "kg" to "kg", "lb" to "lb", "oz" to "oz",
-            "mfd" to "µF", "uf" to "µF", "psi" to "psi", "db" to "dB", "cfm" to "cfm", "gpm" to "gpm"
+            "mfd" to "µF", "uf" to "µF", "psi" to "psi", "db" to "dB", "cfm" to "cfm", "gpm" to "gpm",
+            "ka" to "kA", "kva" to "kVA", "va" to "VA", "lbf" to "lbf", "in_wc" to "in w.g."
         )
     }
 }

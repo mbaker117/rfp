@@ -117,6 +117,8 @@ data class KnownAttribute(
     val max: BigDecimal? = null,
 ) {
     companion object {
-        fun of(def: com.rfp.domain.AttributeDef) = KnownAttribute(def.name, def.datatype, def.canonicalUnit, def.plausibleMin, def.plausibleMax)
+        /** The unit in the name decides: a model once put A for `breaking_capacity_ka`, and 36 kA was compared as 36000. */
+        fun of(def: com.rfp.domain.AttributeDef) = KnownAttribute(def.name, def.datatype,
+            def.canonicalUnit?.let { com.rfp.service.PropertyNames.unit(def.name) ?: it }, def.plausibleMin, def.plausibleMax)
     }
 }

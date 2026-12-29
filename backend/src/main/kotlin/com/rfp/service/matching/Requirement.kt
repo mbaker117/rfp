@@ -2,6 +2,7 @@ package com.rfp.service.matching
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.rfp.domain.AttributeDef
+import com.rfp.service.PropertyNames
 import com.rfp.service.tender.Units
 
 /** Properties whose failure can injure someone or get a submittal rejected; never set aside to find a product (§6.2). */
@@ -146,7 +147,7 @@ data class Requirement(
                 }
                 // "At least" means nothing for a word, so such a pair is compared for equality.
                 Requirement(name, if (op in NUMERIC && value.num == null) "eq" else op, value, stated, fixed, safety,
-                    informational = def?.requiredForCompliance == false && !fixed, unit = def?.canonicalUnit, known = def != null,
+                    informational = def?.requiredForCompliance == false && !fixed, unit = def?.canonicalUnit?.let { PropertyNames.unit(name) ?: it }, known = def != null,
                     fieldSpeed = StandIn.FIELD_SPEED.takeIf { value.num != null && op in SPEEDS && def != null && HasToFit.runs(name, def.productClass.name) },
                     current = if (value.num != null && Units.ofProperty(name)?.let(Units::dimension) == "voltage") IndexValue.current("$stated ${printed[asked].orEmpty()}") else null)
             }

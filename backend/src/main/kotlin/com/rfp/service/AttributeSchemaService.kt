@@ -16,6 +16,7 @@ import com.rfp.repository.AttributeDefRepository
 import com.rfp.repository.ProductAttributeRepository
 import com.rfp.repository.ProductClassRepository
 import com.rfp.repository.ProductRepository
+import com.rfp.service.matching.SafetyCritical
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import java.time.Instant
@@ -146,7 +147,10 @@ class AttributeSchemaService(
         } catch (e: Exception) {
             log.warn("Duplicate spec detection for class '{}' failed: {}", productClass.name, e.message)
             return 0
-        }.mapNotNull { g -> g.copy(aliases = g.aliases.filter { it in names && !PropertyNames.apart(g.canonical, it) }).takeIf { g.canonical in names && it.aliases.isNotEmpty() } }
+        }.filter { g ->
+            // Every pair, because a name that says nothing itself can stand between two that contradict each other.
+            (listOf(g.canonical) + g.aliases).let { all -> all.none { a -> all.any { b -> PropertyNames.apart(a, b) } } }
+        }.mapNotNull { g -> g.copy(aliases = g.aliases.filter { it in names }).takeIf { g.canonical in names && it.aliases.isNotEmpty() } }
             .mapNotNull { keepEstablished(it, established(working, imported)) }
         return merge(productClass, products, working, groups)
     }
@@ -172,6 +176,14 @@ class AttributeSchemaService(
             val volts = if (PropertyNames.breakingVoltage(g.canonical) != null) emptyMap() else g.aliases.mapNotNull { a -> PropertyNames.breakingVoltage(a)?.let { a to it } }.toMap()
             val voltage = PropertyNames.voltageProperty(working.values.flatMap { it.keys }.toSet() + defsByName.keys)
 
+            // Also those merged into it before, and those its products state.
+            val held = known.values.filter { it.canonicalName == g.canonical || it.canonicalName in g.aliases }.mapNotNull { PropertyNames.breakingVoltage(it.alias) }
+            val stated = if (volts.isEmpty()) emptyList() else working.values.filter { it[g.canonical] != null }.mapNotNull { it[voltage]?.let(::plain) }
+            if (volts.isNotEmpty() && (volts.values + held + stated).distinct().size > 1) {
+                log.info("Not merging {} into {} for class '{}': they hold at different voltages", g.aliases, g.canonical, productClass.name)
+                return@forEach
+            }
+
             val conflict = working.values.any { a ->
                 val said = (listOf(g.canonical) + g.aliases).mapNotNull { a[it] }.map(::translate)
                 said.zipWithNext().any { (x, y) -> !sameValue(x, y) } || volts.any { (alias, v) -> a[alias] != null && a[voltage]?.let { !sameValue(it, v) } ?: false }
@@ -194,7 +206,8 @@ class AttributeSchemaService(
             }
             val aliasDefs = g.aliases.mapNotNull { defsByName.remove(it) }
             // Without a definition of its own the name takes over one, with what a person decided about it.
-            val canonicalDef = defsByName[g.canonical] ?: aliasDefs.firstOrNull()?.let { attrDefRepo.save(it.copy(name = g.canonical)) }
+            val canonicalDef = (defsByName[g.canonical] ?: aliasDefs.firstOrNull()?.let { attrDefRepo.save(it.copy(name = g.canonical)) })
+                ?.let { strictest(it, aliasDefs) }
             if (canonicalDef != null) {
                 defsByName[g.canonical] = canonicalDef
                 if (g.valueMap.isNotEmpty()) {
@@ -223,6 +236,17 @@ class AttributeSchemaService(
             })
         }
         return merged
+    }
+
+    /** [kept] with the strictest of what applied to it and [gone]: merging two names must not make a requirement one that can be set aside. */
+    private fun strictest(kept: AttributeDef, gone: List<AttributeDef>): AttributeDef {
+        val safety = kept.safetyCritical == true || gone.any { it.safetyCritical == true } ||
+            kept.safetyCritical == null && (listOf(kept) + gone).any { it.safetyCritical == null && SafetyCritical.byName(it.name) }
+        val merged = kept.copy(safetyCritical = if (safety && !(kept.safetyCritical == null && SafetyCritical.byName(kept.name))) true else kept.safetyCritical,
+            required = kept.required || gone.any { it.required }, requiredForCompliance = kept.requiredForCompliance || gone.any { it.requiredForCompliance })
+        // Entities are equal when their ids are, so the flags are compared themselves.
+        fun flags(d: AttributeDef) = Triple(d.safetyCritical, d.required, d.requiredForCompliance)
+        return if (flags(merged) == flags(kept)) kept else attrDefRepo.save(merged)
     }
 
     private fun plain(value: Any): String = SpecNumbers.parse(value)?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: value.toString().trim()
@@ -364,7 +388,7 @@ class AttributeSchemaService(
     /** Translates alias keys and value spellings to the class's canonical form (new products and tender lines). */
     fun canonicalize(classId: Long, attributes: Map<String, Any>): Map<String, Any> {
         val split = AccessorySpecs.normalize(attributes)
-        val aliases = aliasRepo?.findByClassId(classId)?.associate { it.alias to it.canonicalName }.orEmpty()
+        val aliases = aliasRepo?.findByClassId(classId)?.filter { it.alias in split }?.associate { it.alias to it.canonicalName }.orEmpty().let(PropertyNames::keepingVoltages)
         val valueMaps = attrDefRepo.findByProductClassId(classId)
             .filter { it.valueAliases.isNotBlank() && it.valueAliases != "{}" }
             .associate { d -> d.name to readStringMap(d.valueAliases).mapKeys { it.key.trim().lowercase() } }

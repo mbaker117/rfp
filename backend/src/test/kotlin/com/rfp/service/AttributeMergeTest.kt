@@ -5,6 +5,7 @@ import com.fasterxml.jackson.module.kotlin.readValue
 import com.rfp.domain.*
 import com.rfp.dto.*
 import com.rfp.repository.*
+import com.rfp.service.matching.SafetyCritical
 import io.mockk.*
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
@@ -359,5 +360,48 @@ class AttributeMergeTest {
 
         assertThat(products).allMatch { attrsOf(it).containsKey("interrupting_rating_ka") }
         assertThat(aliases.associate { it.alias to it.canonicalName }).isEqualTo(mapOf("kaic" to "interrupting_rating_ka", "icu_ka" to "interrupting_rating_ka"))
+    }
+
+    @Test
+    fun `a safety requirement stays one under every name it is merged into`() {
+        listOf("icu_ka", "interrupting_capacity_ka", "ics_ka", "rupturing_capacity_ka", "breaking_capacity_ka").forEach { assertThat(SafetyCritical.byName(it)).describedAs(it).isTrue() }
+        assertThat(SafetyCritical.byName("rated_current_a")).isFalse()
+
+        repeat(3) { products += product("""{"rated_current_a":16}""") }; products += product("""{"current_rating_a":16}""")
+        defs += def("rated_current_a", "numeric").copy(requiredForCompliance = false)
+        defs += def("current_rating_a", "numeric").copy(safetyCritical = true, required = true)
+        assertThat(service().mergeSameNames(10L)).isEqualTo(1)
+        assertThat(defs.single().let { listOf(it.name, it.safetyCritical, it.required, it.requiredForCompliance) }).isEqualTo(listOf("rated_current_a", true, true, true))
+    }
+
+    @Test
+    fun `what a name alone made a safety matter stays one, unless a person said it is not`() {
+        products += product("""{"rating":600}"""); products += product("""{"voltage_v":600}""")
+        defs += def("rating", "numeric"); defs += def("voltage_v", "numeric")
+        every { llmService.findDuplicateAttributes(any(), any()) } returns listOf(DuplicateGroup("rating", listOf("voltage_v")))
+        val before = defs.toList(); val stored = products.toList()
+        assertThat(service().mergeDuplicates(10L)).isEqualTo(1)
+        assertThat(defs.single().safetyCritical).isTrue()
+
+        defs.clear(); defs += before.map { if (it.name == "rating") it.copy(safetyCritical = false) else it }; aliases.clear(); products.clear(); products += stored
+        assertThat(service().mergeDuplicates(10L)).isEqualTo(1)
+        assertThat(defs.single().safetyCritical).isFalse()
+    }
+
+    @Test
+    fun `two voltages never end up under one name, in one step or in two`() {
+        products += product("""{"icu_ka":36}"""); products += product("""{"interrupting_rating_240v_ka":65}"""); products += product("""{"interrupting_rating_480v_ka":25}""")
+        listOf("icu_ka", "interrupting_rating_240v_ka", "interrupting_rating_480v_ka").forEach { defs += def(it, "numeric") }
+        every { llmService.findDuplicateAttributes(any(), any()) } returns listOf(DuplicateGroup("icu_ka", listOf("interrupting_rating_240v_ka", "interrupting_rating_480v_ka")))
+        assertThat(service().mergeDuplicates(10L)).isEqualTo(0)
+
+        aliases += AttributeAlias(classId = 10L, alias = "interrupting_rating_240v_ka", canonicalName = "icu_ka")
+        every { llmService.findDuplicateAttributes(any(), any()) } returns listOf(DuplicateGroup("icu_ka", listOf("interrupting_rating_480v_ka")))
+        assertThat(service().mergeDuplicates(10L)).isEqualTo(0)
+
+        // Translations from before this was refused: a line that asks for both keeps both.
+        aliases += AttributeAlias(classId = 10L, alias = "interrupting_rating_480v_ka", canonicalName = "icu_ka")
+        val asked = mapOf<String, Any>("interrupting_rating_240v_ka" to 65, "interrupting_rating_480v_ka" to 25)
+        assertThat(service().canonicalize(10L, asked)).isEqualTo(asked)
     }
 }

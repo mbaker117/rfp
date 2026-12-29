@@ -7,7 +7,7 @@ import com.rfp.service.tender.Units
 
 /** Properties whose failure can injure someone or get a submittal rejected; never set aside to find a product (§6.2). */
 object SafetyCritical {
-    fun byName(name: String): Boolean = NAMES.containsMatchIn(name)
+    fun byName(name: String): Boolean = NAMES.containsMatchIn(name) || PropertyNames.isBreakingCapacity(name)
 
     private val NAMES = Regex("""(^|_)(breaking_capacity|short_circuit|interrupting_rating|voltage|pressure_rating|working_pressure|max_pressure|ip_rating|insulation_class|thermal_class|fire_rating|hazardous|explosion)""")
 }

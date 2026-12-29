@@ -429,4 +429,27 @@ class CatalogIngestChunkingTest {
 
         assertThat(stored.map { it.currency }).hasSize(20).containsOnly("INR")
     }
+
+    @Test
+    fun `a value from another row of the table is corrected and logged`() {
+        // Ten codes and their currents, drawn column by column: the text of the page does not say which belong together.
+        val rows = (10..19).toList()
+        val pdf = org.apache.pdfbox.pdmodel.PDDocument().use { doc ->
+            val page = org.apache.pdfbox.pdmodel.PDPage().also(doc::addPage)
+            org.apache.pdfbox.pdmodel.PDPageContentStream(doc, page).use { c ->
+                fun text(x: Float, y: Float, s: String) { c.beginText(); c.setFont(org.apache.pdfbox.pdmodel.font.PDType1Font(org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA), 8f); c.newLineAtOffset(x, y); c.showText(s); c.endText() }
+                text(50f, 718f, "In (A)"); text(150f, 718f, "Ordering code")
+                rows.forEachIndexed { i, a -> text(50f, 700f - 18 * i, "$a") }
+                rows.forEachIndexed { i, a -> text(150f, 700f - 18 * i, "1SDA0670${a}R1") }
+                (-1..9).forEach { i -> c.moveTo(45f, 694f - 18 * i); c.lineTo(230f, 694f - 18 * i); c.stroke() }
+            }
+            java.io.ByteArrayOutputStream().also(doc::save).toByteArray()
+        }
+        every { llmService.parseCatalogChunk(any(), any(), any()) } returns ok(rows.map { breaker(it, amps = maxOf(10, it - 1)) })
+
+        service(chunkChars = 5000).runIngest(ingest, DocumentParsingService().extractText(pdf, "pdf"), "upload", pdf = pdf)
+
+        assertThat(savedProducts.map { Regex("""rated_current_a"?:\s*"?(\d+)""").find(it.attributes)!!.groupValues[1] }).isEqualTo(rows.map { "$it" })
+        assertThat(savedIngests.last().stepLog).contains("9 value(s) on 9 product(s) were read from another row", "1SDA067011R1 rated_current_a 10 is 11")
+    }
 }

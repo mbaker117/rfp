@@ -411,7 +411,7 @@ class AttributeSchemaService(
     private fun humanize(key: String) =
         key.split('_').joinToString(" ") { it.replaceFirstChar(Char::uppercase) }
 
-    private companion object {
+    internal companion object {
         const val MIN_SHARE = 0.05
         const val NUMERIC_SHARE = 0.9
         const val SAMPLES_PER_KEY = 5

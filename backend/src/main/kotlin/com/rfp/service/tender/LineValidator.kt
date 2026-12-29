@@ -1,5 +1,6 @@
 package com.rfp.service.tender
 
+import com.rfp.service.PropertyNames
 import com.rfp.service.SpecNumbers
 import com.rfp.service.catalog.ValueNormalizer
 import com.rfp.service.tender.ReviewReason.*
@@ -151,6 +152,7 @@ class LineValidator(classes: List<KnownClass>, private val confidenceFloor: Doub
     private fun mapped(said: LineAttribute, known: KnownClass?): LineAttribute {
         if (known == null || known.attributes.any { it.name == said.name }) return said
         known.attributes.filter { words(it.name) == words(said.name) }.singleOrNull()?.let { return said.copy(name = it.name) }
+        if (said.name !in known.otherNames) PropertyNames.find(said.name, known.attributes.map { it.name })?.let { return said.copy(name = it) }
         if (said.unit == null) return said
         val dimension = Units.dimension(said.unit) ?: return said
         val same = known.attributes.filter { it.unit != null && Units.dimension(it.unit) == dimension && stem(it.name) == stem(said.name) }

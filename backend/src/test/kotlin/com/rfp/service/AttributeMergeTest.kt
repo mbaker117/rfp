@@ -299,4 +299,65 @@ class AttributeMergeTest {
         assertThat(service().mergeDuplicates(10L, setOf(new.id))).isEqualTo(0)
         assertThat(service().mergeDuplicates(10L)).isEqualTo(1)
     }
+
+    @Test
+    fun `names that say the same are merged without a model, also when they are rare, and the voltage is kept`() {
+        repeat(40) { products += product("""{"breaking_capacity_icu_ka":36,"breaking_capacity_ics_ka":18,"breaking_capacity_voltage_v":415}""") }
+        products += product("""{"icu_ka":50,"breaking_capacity_415v_ka":50}""")
+        products += product("""{"breaking_capacity_415v_kA":70}""")
+        products += product("""{"interrupting_capacity_ka":25,"current_rating_a":16}""")
+        products += product("""{"rated_current_a":32}""")
+        defs += def("breaking_capacity_icu_ka", "numeric"); defs += def("breaking_capacity_ics_ka", "numeric"); defs += def("icu_ka", "numeric")
+
+        assertThat(service().mergeSameNames(10L)).isGreaterThanOrEqualTo(2)
+
+        assertThat(attrsOf(products[0])).isEqualTo(mapOf("breaking_capacity_icu_ka" to 36, "breaking_capacity_ics_ka" to 18, "breaking_capacity_voltage_v" to 415))
+        assertThat(products.drop(40).map { attrsOf(it) }).containsExactly(
+            mapOf("breaking_capacity_icu_ka" to 50, "breaking_capacity_voltage_v" to 415),
+            mapOf("breaking_capacity_icu_ka" to 70, "breaking_capacity_voltage_v" to 415),
+            mapOf("breaking_capacity_icu_ka" to 25, "current_rating_a" to 16).mapKeys { if (it.key == "current_rating_a" && aliases.any { a -> a.alias == "current_rating_a" }) "rated_current_a" else it.key },
+            mapOf("rated_current_a" to 32).mapKeys { if (aliases.any { a -> a.alias == "rated_current_a" }) "current_rating_a" else it.key })
+        assertThat(defs.map { it.name }).containsExactlyInAnyOrder("breaking_capacity_icu_ka", "breaking_capacity_ics_ka")
+        assertThat(aliases.filter { it.canonicalName == "breaking_capacity_icu_ka" }.map { it.alias })
+            .containsExactlyInAnyOrder("icu_ka", "breaking_capacity_415v_ka", "breaking_capacity_415v_kA", "interrupting_capacity_ka")
+        // A later catalog, or a tender, that says it the other way.
+        assertThat(service().canonicalize(10L, mapOf("breaking_capacity_415v_ka" to 36))).isEqualTo(mapOf("breaking_capacity_icu_ka" to 36, "breaking_capacity_voltage_v" to 415))
+        assertThat(service().canonicalize(10L, mapOf("icu_ka" to 36))).isEqualTo(mapOf("breaking_capacity_icu_ka" to 36))
+        assertThat(service().mergeSameNames(10L)).isEqualTo(0)
+    }
+
+    @Test
+    fun `a class that tells two breaking capacities apart keeps its plain names`() {
+        repeat(3) { products += product("""{"rated_short_circuit_capacity_ka":10,"rated_ultimate_short_circuit_breaking_capacity_ka":15}""") }
+        products += product("""{"breaking_capacity_ka":16}"""); products += product("""{"icu_ka":25}""")
+
+        assertThat(service().mergeSameNames(10L)).isEqualTo(1)
+
+        assertThat(attrsOf(products[3])).containsKey("breaking_capacity_ka")
+        assertThat(attrsOf(products[4])).isEqualTo(mapOf("rated_ultimate_short_circuit_breaking_capacity_ka" to 25))
+    }
+
+    @Test
+    fun `ratings at two voltages stay two properties, also when a model would join them`() {
+        products += product("""{"interrupting_rating_240v_ka":65}"""); products += product("""{"interrupting_rating_480v_ka":25}"""); products += product("""{"icu_ka":36}""")
+        defs += def("interrupting_rating_240v_ka", "numeric"); defs += def("interrupting_rating_480v_ka", "numeric")
+        every { llmService.findDuplicateAttributes(any(), any()) } returns listOf(DuplicateGroup("interrupting_rating_240v_ka", listOf("interrupting_rating_480v_ka")))
+
+        assertThat(service().mergeSameNames(10L)).isEqualTo(0)
+        assertThat(service().mergeDuplicates(10L)).isEqualTo(0)
+    }
+
+    @Test
+    fun `an import takes over the catalog's name although its own is more common, and earlier translations follow`() {
+        products += product("""{"interrupting_rating_ka":36}""")
+        val new = List(5) { product("""{"icu_ka":50}""") }.also { products += it }
+        defs += def("interrupting_rating_ka", "numeric")
+        aliases += AttributeAlias(id = 1, classId = 10L, alias = "kaic", canonicalName = "icu_ka")
+        every { aliasRepo.save(any()) } answers { firstArg<AttributeAlias>().also { n -> aliases.removeIf { it.alias == n.alias }; aliases.add(n) } }
+
+        assertThat(service().mergeSameNames(10L, new.map { it.id }.toSet())).isEqualTo(1)
+
+        assertThat(products).allMatch { attrsOf(it).containsKey("interrupting_rating_ka") }
+        assertThat(aliases.associate { it.alias to it.canonicalName }).isEqualTo(mapOf("kaic" to "interrupting_rating_ka", "icu_ka" to "interrupting_rating_ka"))
+    }
 }
